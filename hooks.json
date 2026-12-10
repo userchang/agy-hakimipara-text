@@ -1,0 +1,16 @@
+{
+  "qq-cat-client-sandbox": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/client-guard.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

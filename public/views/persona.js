@@ -1,0 +1,1086 @@
+// ── 人格管理 ────────────────────────────────────────────────────────────────
+// 人格提示词 = roles/<名称>.md，桥接每条消息注入，保存即生效。
+let roleEditorState = { mode: 'new', name: '' };
+let roleCache = [];
+let roleInjectMax = 6000;
+
+function setRoleMsg(text, ok) {
+  const el = document.getElementById('roleCreateMsg');
+  el.textContent = text;
+  el.className = ok === undefined ? 'meta' : (ok ? 'meta ok' : 'meta err');
+}
+
+function renderRoleEditor() {
+  const editing = roleEditorState.mode === 'edit';
+  document.getElementById('roleEditorMeta').textContent = editing
+    ? `正在编辑「${roleEditorState.name}」：改完点「保存修改」；改名字会同时重命名文件。`
+    : '当前是「新建」模式：填好名称与内容后点「新建人格」；名称与已有的人格同名则会改为保存修改。';
+  document.getElementById('roleCreate').textContent = editing ? '保存修改' : '新建人格';
+}
+
+const ROLE_MODE_TAG_V2_RE = /[\[〔（(]\s*(?:二代|2\s*代|v2|reserved2)\s*[\]〕）)]/gi;
+const ROLE_MODE_TAG_V1_RE = /[\[〔（(]\s*(?:一代|1\s*代|v1|reserved)\s*[\]〕）)]/gi;
+const GEN1_ROLE_MATCH_RE = /\[SILENT\]|空格分隔|按空格|用空格|空格分句|空格代表|自动转发|回复会自动|输出\s*\[SILENT\]/gi;
+
+function detectRoleHeadingModeClient(heading) {
+  ROLE_MODE_TAG_V2_RE.lastIndex = 0;
+  if (ROLE_MODE_TAG_V2_RE.test(heading)) return 'v2';
+  ROLE_MODE_TAG_V1_RE.lastIndex = 0;
+  if (ROLE_MODE_TAG_V1_RE.test(heading)) return 'v1';
+  return 'all';
+}
+
+function stripRoleHeadingTagsClient(heading) {
+  return String(heading)
+    .replace(ROLE_MODE_TAG_V2_RE, '')
+    .replace(ROLE_MODE_TAG_V1_RE, '')
+    .replace(/[ \t]+$/, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+function inspectRoleV2FilterClient(text, maxChars) {
+  const normalized = String(text ?? '').replace(/\r\n?/g, '\n');
+  const rawLines = normalized.split('\n');
+  const limit = Number.isFinite(Number(maxChars)) && Number(maxChars) > 0 ? Number(maxChars) : Infinity;
+
+  let currentMode = 'all';
+  let currentHeading = '(开头部分)';
+  let inExampleSection = false;
+  let keptChars = 0;
+  let offset = 0;
+
+  const lines = [];
+  const filteredLines = [];
+  let gen1DirectiveCount = 0;
+  let v1SectionLineCount = 0;
+  let overLimitLineCount = 0;
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    const lineStart = offset;
+    const lineEnd = offset + line.length;
+    offset = lineEnd + 1;
+    const lineNumber = i + 1;
+
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (heading) {
+      currentMode = detectRoleHeadingModeClient(heading[2]);
+      currentHeading = stripRoleHeadingTagsClient(heading[2]) || '(未命名小节)';
+      if (currentMode === 'v1') {
+        inExampleSection = false;
+      } else if (/^##\s*.*回复示例/.test(`${heading[1]} ${currentHeading}`)) {
+        inExampleSection = true;
+      } else if (inExampleSection && /^#{1,2}\s/.test(line)) {
+        inExampleSection = false;
+      }
+    }
+
+    if (currentMode === 'v1') {
+      const entry = { lineNumber, line, lineStart, lineEnd, status: 'v1_section', matches: [], sectionHeading: currentHeading };
+      lines.push(entry);
+      if (line.trim()) {
+        v1SectionLineCount += 1;
+        filteredLines.push(entry);
+      }
+      continue;
+    }
+
+    const effectiveLine = heading ? `${heading[1]} ${currentHeading}` : line;
+    const nextChars = keptChars + effectiveLine.length + (keptChars > 0 ? 1 : 0);
+    if (keptChars >= limit) {
+      const entry = { lineNumber, line, lineStart, lineEnd, status: 'over_limit', matches: [], sectionHeading: currentHeading };
+      lines.push(entry);
+      if (line.trim()) {
+        overLimitLineCount += 1;
+        filteredLines.push(entry);
+      }
+      continue;
+    }
+
+    const matches = !inExampleSection ? [...line.matchAll(GEN1_ROLE_MATCH_RE)].map((m) => m[0]) : [];
+    if (matches.length > 0) {
+      const entry = { lineNumber, line, lineStart, lineEnd, status: 'gen1_directive', matches, sectionHeading: currentHeading };
+      lines.push(entry);
+      gen1DirectiveCount += 1;
+      filteredLines.push(entry);
+      keptChars = nextChars;
+      continue;
+    }
+
+    keptChars = nextChars;
+    lines.push({ lineNumber, line, lineStart, lineEnd, status: 'keep', matches: [], sectionHeading: currentHeading });
+  }
+
+  return { lines, filteredLines, gen1DirectiveCount, v1SectionLineCount, overLimitLineCount };
+}
+
+function highlightRoleLineMatchesHtml(line, cls) {
+  const src = String(line ?? '');
+  let out = '';
+  let last = 0;
+  GEN1_ROLE_MATCH_RE.lastIndex = 0;
+  for (const m of src.matchAll(GEN1_ROLE_MATCH_RE)) {
+    const idx = m.index ?? 0;
+    if (idx > last) out += esc(src.slice(last, idx));
+    out += `<span class="${cls}">${esc(m[0])}</span>`;
+    last = idx + m[0].length;
+  }
+  if (last < src.length) out += esc(src.slice(last));
+  return out;
+}
+
+function syncRoleEditorBackdropScroll() {
+  const ta = document.getElementById('newRoleContent');
+  const bd = document.getElementById('newRoleBackdrop');
+  if (!ta || !bd) return;
+  bd.scrollTop = ta.scrollTop;
+  bd.scrollLeft = ta.scrollLeft;
+}
+
+function jumpToRoleEditorLine(lineStart, lineEnd) {
+  const ta = document.getElementById('newRoleContent');
+  if (!ta) return;
+  ta.focus({ preventScroll: false });
+  ta.setSelectionRange(lineStart, lineEnd);
+  const beforeText = ta.value.slice(0, lineStart);
+  const lineIndex = beforeText.split('\n').length - 1;
+  const approxLineHeight = parseFloat(getComputedStyle(ta).lineHeight) || 21.25;
+  ta.scrollTop = Math.max(0, lineIndex * approxLineHeight - ta.clientHeight * 0.35);
+  syncRoleEditorBackdropScroll();
+}
+
+function renderRoleEditorBackdrop(report) {
+  const bd = document.getElementById('newRoleBackdrop');
+  if (!bd) return;
+  const html = report.lines.map((item) => {
+    if (item.status === 'gen1_directive') {
+      return `<span class="role-hl-filtered">${highlightRoleLineMatchesHtml(item.line, 'role-hl-match')}</span>`;
+    }
+    if (item.status === 'v1_section') {
+      return item.line ? `<span class="role-hl-v1sec">${esc(item.line)}</span>` : '';
+    }
+    if (item.status === 'over_limit') {
+      return item.line ? `<span class="role-hl-overlimit">${esc(item.line)}</span>` : '';
+    }
+    return esc(item.line);
+  }).join('\n') + '\n';
+  bd.innerHTML = html;
+  syncRoleEditorBackdropScroll();
+}
+
+function renderRoleFilterDetail(report) {
+  const panel = document.getElementById('roleFilterDetail');
+  if (!panel) return;
+  if (!report.filteredLines.length) {
+    panel.hidden = true;
+    panel.className = 'role-filter-panel';
+    panel.innerHTML = '';
+    return;
+  }
+  panel.hidden = false;
+  const legacyCount = report.gen1DirectiveCount + report.v1SectionLineCount;
+  const hasOverLimit = report.overLimitLineCount > 0;
+  panel.className = hasOverLimit ? 'role-filter-panel' : 'role-filter-panel is-info';
+
+  const summaryParts = [];
+  if (report.v1SectionLineCount) summaryParts.push(`${report.v1SectionLineCount} 行旧版小节`);
+  if (report.gen1DirectiveCount) summaryParts.push(`${report.gen1DirectiveCount} 行旧版指令`);
+  if (report.overLimitLineCount) summaryParts.push(`${report.overLimitLineCount} 行超出上限被截断`);
+
+  const removeBtnHtml = legacyCount
+    ? `<button type="button" class="small ${hasOverLimit ? 'danger' : 'primary'}" id="roleRemoveGen1LinesBtn">🧹 一键清理 ${legacyCount} 行旧版遗留内容</button>`
+    : '';
+
+  const listHtml = report.filteredLines.map((item) => {
+    let badgeText = '旧版指令（已跳过）';
+    let badgeCls = '';
+    let contentHtml = highlightRoleLineMatchesHtml(item.line.trim(), 'role-filter-kw');
+    if (item.status === 'v1_section') {
+      badgeText = '旧版小节（已跳过）';
+      badgeCls = ' v1sec';
+      contentHtml = esc(item.line.trim());
+    } else if (item.status === 'over_limit') {
+      badgeText = '超上限截断';
+      badgeCls = ' overlimit';
+      contentHtml = esc(item.line.trim());
+    }
+    return `<button type="button" class="role-filter-item" data-line-start="${item.lineStart}" data-line-end="${item.lineEnd}">`
+      + `<span class="role-filter-lineno">第 ${item.lineNumber} 行</span>`
+      + `<span class="role-filter-badge${badgeCls}">${badgeText}</span>`
+      + `<span class="role-filter-text">${contentHtml}</span>`
+      + `</button>`;
+  }).join('');
+
+  const headText = hasOverLimit
+    ? `🔴 存在不生效/被截断内容（${summaryParts.join('，')}）——点击任意条目可定位修改`
+    : `💡 检测到旧版遗留配置（${summaryParts.join('，')}，运行时已自动忽略）——点击可定位或点右侧一键清理`;
+
+  panel.innerHTML = `<div class="role-filter-head">`
+    + `<span>${esc(headText)}</span>`
+    + removeBtnHtml
+    + `</div><div class="role-filter-list">${listHtml}</div>`;
+
+  panel.querySelectorAll('.role-filter-item').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      jumpToRoleEditorLine(Number(btn.dataset.lineStart) || 0, Number(btn.dataset.lineEnd) || 0);
+    });
+  });
+
+  const removeBtn = document.getElementById('roleRemoveGen1LinesBtn');
+  if (removeBtn) {
+    removeBtn.addEventListener('click', () => {
+      const ta = document.getElementById('newRoleContent');
+      if (!ta) return;
+      const latest = inspectRoleV2FilterClient(ta.value, roleInjectMax);
+      const removedCount = latest.gen1DirectiveCount + latest.v1SectionLineCount;
+      const nextText = latest.lines
+        .filter((item) => item.status !== 'gen1_directive' && item.status !== 'v1_section')
+        .map((item) => {
+          const hm = /^(#{1,6})\s+(.*)$/.exec(item.line);
+          if (!hm) return item.line;
+          const cleanHead = stripRoleHeadingTagsClient(hm[2]);
+          return cleanHead ? `${hm[1]} ${cleanHead}` : item.line;
+        })
+        .join('\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trimEnd() + '\n';
+      ta.value = nextText;
+      updateRoleEditorWarnings();
+      setRoleMsg(`🧹 已清理 ${removedCount} 行旧版遗留内容，点击「保存修改」或「保存并设为当前人格」生效`, true);
+    });
+  }
+}
+
+function roleEditorWarnings(text) {
+  const value = String(text ?? '');
+  const warns = [];
+  if (value.length > roleInjectMax) {
+    warns.push(`超出注入上限：当前 ${value.length} 字符，只有前 ${roleInjectMax} 字符会进入提示词（多余 ${value.length - roleInjectMax} 字符不会生效）`);
+  }
+  return warns;
+}
+
+function updateRoleEditorWarnings() {
+  const ta = document.getElementById('newRoleContent');
+  if (!ta) return;
+  const report = inspectRoleV2FilterClient(ta.value, roleInjectMax);
+  const warns = roleEditorWarnings(ta.value, report);
+  document.getElementById('roleEditorWarnings').textContent = warns.length ? '⚠️ ' + warns.join('；') : '';
+  renderRoleEditorBackdrop(report);
+  renderRoleFilterDetail(report);
+}
+
+let roleEditReqSeq = 0;
+
+async function openRoleForEdit(name, { scrollToEditor = false } = {}) {
+  const seq = ++roleEditReqSeq;
+  setRoleMsg('读取中…');
+  try {
+    const res = await api('/api/roles/content?name=' + encodeURIComponent(name));
+    if (seq !== roleEditReqSeq) return;
+    if (!res.ok) { setRoleMsg(res.error || '读取失败', false); return; }
+    document.getElementById('newRoleName').value = name;
+    document.getElementById('newRoleContent').value = res.content;
+    const roleInp = document.getElementById('roleInput');
+    if (roleInp) roleInp.value = name;
+    roleEditorState = { mode: 'edit', name };
+    renderRoleEditor();
+    updateRoleEditorWarnings();
+    const details = document.getElementById('roleEditorDetails');
+    if (details) details.open = true;
+    document.querySelectorAll('#roleList .persona-item').forEach((el) => {
+      el.classList.toggle('editing', el.dataset.roleName === name);
+    });
+    setRoleMsg(`已载入「${name}」（${res.chars} 字符），修改后点左侧按钮保存`, true);
+    void loadRoleSnapshots(name, seq);
+    if (scrollToEditor && details) {
+      details.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      document.getElementById('newRoleContent').focus({ preventScroll: true });
+    }
+  } catch (err) {
+    if (seq !== roleEditReqSeq) return;
+    setRoleMsg('读取失败：' + (err?.message ?? err), false);
+  }
+}
+
+async function applyActiveRole(name) {
+  try {
+    const r = await api('/api/role', 'POST', { role: name || null });
+    if (!r.ok) {
+      setRoleMsg('❌ ' + (r.error || '切换人格失败'), false);
+      showConsoleToast('❌ ' + (r.error || '切换人格失败'));
+      return false;
+    }
+    const msg = name ? `✅ 已启用人格「${name}」（下一条消息生效）` : '✅ 已停用角色扮演';
+    setRoleMsg(msg, true);
+    showConsoleToast(msg);
+    await Promise.all([refreshRoles(), refresh()]);
+    return true;
+  } catch (err) {
+    setRoleMsg('❌ ' + (err?.message ?? err), false);
+    return false;
+  }
+}
+
+function resetRoleForm() {
+  roleEditReqSeq += 1;
+  document.getElementById('newRoleName').value = '';
+  document.getElementById('newRoleContent').value = '';
+  roleEditorState = { mode: 'new', name: '' };
+  const details = document.getElementById('roleEditorDetails');
+  if (details) details.open = true;
+  document.querySelectorAll('#roleList .persona-item').forEach((el) => el.classList.remove('editing'));
+  renderRoleEditor();
+  updateRoleEditorWarnings();
+  clearRoleSnapshotsView('选择编辑某个人格后查看历史版本（每次保存前自动留档，最多保留 20 份）。');
+  setRoleMsg('已切回新建人格模式');
+}
+
+const SNAPSHOT_REASON_LABELS = {
+  before_update: '保存前留档',
+  before_delete: '删除前留档',
+  before_rollback: '回滚前留档',
+};
+
+function clearRoleSnapshotsView(hint = '') {
+  const cnt = document.getElementById('roleSnapshotsCount');
+  const box = document.getElementById('roleSnapshotsList');
+  if (cnt) cnt.textContent = '';
+  if (box) box.innerHTML = `<span class="meta">${esc(hint || '暂无历史快照')}</span>`;
+}
+
+async function loadRoleSnapshots(name, expectedSeq = roleEditReqSeq) {
+  const cnt = document.getElementById('roleSnapshotsCount');
+  const box = document.getElementById('roleSnapshotsList');
+  if (!box || !name) return;
+  try {
+    const r = await api('/api/roles/snapshots?name=' + encodeURIComponent(name));
+    if (expectedSeq !== roleEditReqSeq || (roleEditorState.mode === 'edit' && roleEditorState.name !== name)) return;
+    if (!r?.ok) {
+      clearRoleSnapshotsView('读取历史快照失败');
+      return;
+    }
+    const list = Array.isArray(r.snapshots) ? r.snapshots : [];
+    if (cnt) cnt.textContent = list.length ? `（${list.length} 份）` : '（暂无）';
+    if (!list.length) {
+      clearRoleSnapshotsView(`「${name}」暂无历史快照；后续每次保存或修改前会自动留档一份。`);
+      return;
+    }
+    box.replaceChildren();
+    for (const snap of list) {
+      const row = document.createElement('div');
+      row.className = 'sm-entry-item';
+      const left = document.createElement('div');
+      left.style.flex = '1';
+      left.style.minWidth = '200px';
+      const timeStr = snap.savedAt ? new Date(snap.savedAt).toLocaleString('zh-CN', { hour12: false }) : '未知时间';
+      const reasonStr = SNAPSHOT_REASON_LABELS[snap.reason] || snap.reason || '留档';
+      const head = document.createElement('div');
+      head.style.display = 'flex';
+      head.style.gap = '6px';
+      head.style.flexWrap = 'wrap';
+      head.style.alignItems = 'center';
+      head.style.marginBottom = '3px';
+      head.innerHTML = `<span class="pill b">${esc(reasonStr)}</span><span class="meta">${esc(timeStr)} · ${esc(snap.chars)} 字符</span>`;
+      const prev = document.createElement('div');
+      prev.className = 'meta';
+      prev.textContent = snap.preview || '(空)';
+      left.append(head, prev);
+
+      const rbBtn = document.createElement('button');
+      rbBtn.type = 'button';
+      rbBtn.className = 'small';
+      rbBtn.textContent = '↩ 恢复此版本';
+      rbBtn.addEventListener('click', async () => {
+        if (!(await uiConfirm(`确定将「${name}」回滚至 ${timeStr} 的历史快照（当前版本会先自动备份）？`))) return;
+        const rr = await api('/api/roles/rollback', 'POST', { name, snapshotId: snap.id });
+        if (!rr?.ok) {
+          showConsoleToast('❌ ' + (rr?.error || '回滚失败'));
+          return;
+        }
+        if (roleEditorState.mode === 'edit' && roleEditorState.name === name) {
+          const ta = document.getElementById('newRoleContent');
+          if (ta) ta.value = rr.content || '';
+          updateRoleEditorWarnings();
+          setRoleMsg(`✅ 已将「${name}」恢复到 ${timeStr} 的快照`, true);
+          void loadRoleSnapshots(name, roleEditReqSeq);
+        }
+        showConsoleToast(`✅ 已回滚「${name}」至历史快照`);
+        if (typeof refreshRoles === 'function') void refreshRoles({ force: true });
+      });
+
+      row.append(left, rbBtn);
+      box.appendChild(row);
+    }
+  } catch {
+    clearRoleSnapshotsView('读取历史快照失败');
+  }
+}
+
+let lastRolesRenderSig = '';
+async function refreshRoles({ force = false } = {}) {
+  if (typeof refreshCompanionState === 'function') {
+    void refreshCompanionState({ fillForm: !compFormLoaded });
+  }
+  if (typeof refreshGroupStyles === 'function') {
+    void refreshGroupStyles();
+  }
+  try {
+    const r = await api('/api/roles');
+    if (r.limits?.injectMaxChars) {
+      roleInjectMax = Number(r.limits.injectMaxChars) || roleInjectMax;
+      const input = document.getElementById('roleInjectMax');
+      if (input && document.activeElement !== input) input.value = String(roleInjectMax);
+    }
+    const names = Array.isArray(r.roles) ? r.roles : [];
+    roleCache = Array.isArray(r.summaries) && r.summaries.length === names.length
+      ? r.summaries
+      : names.map((name) => ({ name, chars: 0, bytes: 0, excerpt: '', truncated: false }));
+    const nextSig = JSON.stringify({
+      current: r.current || '',
+      editMode: roleEditorState.mode,
+      editName: roleEditorState.name || '',
+      injectMax: roleInjectMax,
+      items: roleCache.map((it) => [it.name, it.chars, it.bytes, it.excerpt, it.truncated, it.hasModeTags, it.injectedV1, it.injectedV2]),
+    });
+    const box = document.getElementById('roleList');
+    const pillEl = document.getElementById('personaActiveRolePill');
+    if (pillEl) {
+      pillEl.textContent = r.current ? `当前：${r.current}` : '当前：未启用角色';
+      pillEl.className = r.current ? 'pill g' : 'pill';
+    }
+    if (!force && nextSig === lastRolesRenderSig && box && box.children.length > 0) {
+      const hint = document.getElementById('roleListHint');
+      if (hint) hint.textContent = roleCache.length ? `共 ${roleCache.length} 个 · 当前启用：${r.current || '无'}` : '';
+      return;
+    }
+    lastRolesRenderSig = nextSig;
+    box.replaceChildren();
+    if (!roleCache.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      empty.innerHTML = '<strong>还没有人格</strong><p>在「编辑 / 新建人格提示词」里填名称与内容，点「新建人格」创建第一个。</p>';
+      box.appendChild(empty);
+    }
+    for (const role of roleCache) {
+      const isCurrent = role.name === r.current;
+      const isEditing = roleEditorState.mode === 'edit' && roleEditorState.name === role.name;
+      const item = document.createElement('div');
+      item.className = 'persona-item' + (isCurrent ? ' active' : '') + (isEditing ? ' editing' : '');
+      item.dataset.roleName = role.name;
+      const head = document.createElement('span');
+      head.className = 'persona-item-head';
+      const title = document.createElement('strong');
+      title.textContent = role.name;
+      head.appendChild(title);
+      if (isCurrent) {
+        const badge = document.createElement('span');
+        badge.className = 'persona-badge';
+        badge.textContent = '✓ 当前启用中';
+        head.appendChild(badge);
+      }
+      if (role.truncated) {
+        const badge = document.createElement('span');
+        badge.className = 'persona-badge warn';
+        badge.textContent = '超出上限';
+        badge.title = `有效内容 ${role.charsV2 ?? role.chars} 字符，超出上限 ${roleInjectMax}`;
+        head.appendChild(badge);
+      }
+      const meta = document.createElement('small');
+      const injection = `注入 ${role.injectedV2 ?? role.chars} 字符`;
+      meta.textContent = `共 ${role.chars} 字符 · ${injection}${role.excerpt ? ' · ' + role.excerpt : ''}`;
+
+      const actions = document.createElement('div');
+      actions.className = 'persona-item-actions';
+      const applyBtn = document.createElement('button');
+      applyBtn.type = 'button';
+      applyBtn.className = isCurrent ? 'small' : 'small primary';
+      applyBtn.textContent = isCurrent ? '停用此人格' : '⚡ 启用此人格';
+      applyBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        applyActiveRole(isCurrent ? null : role.name);
+      });
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'small';
+      editBtn.textContent = '✎\uFE0E 编辑内容';
+      editBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openRoleForEdit(role.name, { scrollToEditor: true });
+      });
+
+      actions.append(applyBtn, editBtn);
+      item.append(head, meta, actions);
+      item.addEventListener('click', () => openRoleForEdit(role.name, { scrollToEditor: true }));
+      box.appendChild(item);
+    }
+    if (!window.__rolesInitialStaggered && currentConsolePage === 'persona' && typeof window.staggerRevealCards === 'function') {
+      window.__rolesInitialStaggered = true;
+      window.staggerRevealCards(box.querySelectorAll('.persona-item'), { baseDelay: 40, stepMs: 42 });
+    }
+    const hint = document.getElementById('roleListHint');
+    if (hint) hint.textContent = roleCache.length ? `共 ${roleCache.length} 个 · 当前启用：${r.current || '无'}` : '';
+    renderRoleEditor();
+    // 仅在首次进入页面时默认预载当前启用角色到编辑器；手动点击清空/新建后不被 4 秒轮询覆盖
+    if (!window.__initialRolePreloaded && roleEditorState.mode === 'new' && !document.getElementById('newRoleName').value && r.current && names.includes(r.current)) {
+      window.__initialRolePreloaded = true;
+      void openRoleForEdit(r.current, { scrollToEditor: false });
+    } else if (names.length > 0) {
+      window.__initialRolePreloaded = true;
+    }
+  } catch (error) {
+    document.getElementById('roleList').textContent = '加载失败：' + (error?.message ?? error);
+  }
+}
+
+// ── 仿真提示词管理 ──────────────────────────────────────────────────────────
+let simPromptOriginal = '';
+let simPromptPreset = 'qq-chat-v2';
+
+function setSimMsg(text, ok) {
+  const el = document.getElementById('simPromptMsg');
+  el.textContent = text;
+  el.className = ok === undefined ? 'meta' : (ok ? 'meta ok' : 'meta err');
+}
+
+function setSimEditing(editing) {
+  const area = document.getElementById('simPromptText');
+  area.readOnly = !editing;
+  area.classList.toggle('editing', editing);
+  document.getElementById('simPromptEdit').disabled = editing;
+  document.getElementById('simPromptSave').disabled = !editing;
+  document.getElementById('simPromptCancel').disabled = !editing;
+}
+
+let simPromptReqSeq = 0;
+
+async function refreshSimPrompt() {
+  const reqPreset = document.getElementById('simPromptPreset').value || 'qq-chat-v2';
+  simPromptPreset = reqPreset;
+  const seq = ++simPromptReqSeq;
+  setSimMsg('读取中…');
+  try {
+    const r = await api('/api/preset/sim-prompt?preset=' + encodeURIComponent(reqPreset));
+    if (seq !== simPromptReqSeq || (document.getElementById('simPromptPreset')?.value || 'qq-chat-v2') !== reqPreset) return;
+    const area = document.getElementById('simPromptText');
+    if (!r.ok) {
+      area.value = '';
+      setSimMsg(r.error || '读取失败', false);
+      document.getElementById('simPromptStatus').textContent = '不可用';
+      return;
+    }
+    simPromptOriginal = r.content;
+    area.value = r.content;
+    setSimEditing(false);
+    setSimMsg('');
+    const status = r.status || {};
+    document.getElementById('simPromptStatus').textContent =
+      `${status.label || simPromptPreset} · ${r.chars} 字符${status.installed ? ' · 已同步生效' : ' · 待同步'}`;
+    document.getElementById('simPromptWarnings').textContent = (r.warnings || []).length
+      ? '⚠️ ' + r.warnings.join('；') : '';
+    document.getElementById('simPromptRestart').textContent =
+      '改动保存后自动同步至隔离工作区提示词；新建会话立即采用新版，正在进行的 QQ 会话重置上下文后即可生效。';
+  } catch (error) {
+    setSimMsg('读取失败：' + (error?.message ?? error), false);
+  }
+}
+
+// ── 动态二维心情与每日生活日程 ──────────────────────────────────────────────
+let compFormLoaded = false;
+
+function renderCompanionState(data, { fillForm = false } = {}) {
+  const mood = data?.mood || {};
+  const cfg = data?.config || {};
+  const sch = data?.schedule || {};
+
+  const badge = document.getElementById('compMoodBadge');
+  if (badge) {
+    badge.textContent = `${mood.icon || '😌'} ${mood.label || '平静自然'}${mood.isLateNight ? ' · 🌙深夜时段' : ''}`;
+    if (mood.color) badge.style.borderColor = mood.color;
+  }
+  const reasonEl = document.getElementById('compMoodReason');
+  if (reasonEl) {
+    const tonePart = mood.toneHint ? `语气倾向：${mood.toneHint}` : '';
+    const srcPart = mood.lastReason ? `最近波动原因：${mood.lastReason}` : '';
+    reasonEl.textContent = [tonePart, srcPart].filter(Boolean).join(' ｜ ') || '按日常节奏运转中';
+  }
+
+  const v = Number.isFinite(Number(mood.valence)) ? Number(mood.valence) : 12;
+  const a = Number.isFinite(Number(mood.arousal)) ? Number(mood.arousal) : 48;
+  const vVal = document.getElementById('compValenceVal');
+  const vBar = document.getElementById('compValenceBar');
+  const aVal = document.getElementById('compArousalVal');
+  const aBar = document.getElementById('compArousalBar');
+  if (vVal) vVal.textContent = v >= 0 ? `+${v}` : String(v);
+  if (vBar) vBar.style.width = `${Math.min(100, Math.max(0, Math.round(((v + 100) / 200) * 100)))}%`;
+  if (aVal) aVal.textContent = String(a);
+  if (aBar) aBar.style.width = `${Math.min(100, Math.max(0, Math.round(a)))}%`;
+
+  if (fillForm || !compFormLoaded) {
+    compFormLoaded = true;
+    const setChk = (id, flag) => { const el = document.getElementById(id); if (el) el.checked = Boolean(flag); };
+    setChk('compMoodEnabled', cfg.moodEnabled !== false);
+    setChk('compScheduleEnabled', cfg.scheduleEnabled !== false);
+    setChk('compInjectPrompt', cfg.injectPrompt !== false);
+  }
+
+  const dateEl = document.getElementById('compScheduleDate');
+  if (dateEl) dateEl.textContent = sch.dateStr || '--';
+  const realEl = document.getElementById('compRealActNote');
+  if (realEl) {
+    realEl.textContent = sch.realActivityActive && sch.realActivity?.activity
+      ? `🔥 实时动态覆盖中：${sch.realActivity.activity}`
+      : '';
+  }
+
+  const listEl = document.getElementById('compScheduleList');
+  if (listEl) {
+    const slots = Array.isArray(sch.slots) ? sch.slots : [];
+    const curIdx = Number.isInteger(sch.currentSlotIndex) ? sch.currentSlotIndex : -1;
+    listEl.innerHTML = slots.length
+      ? slots.map((s, idx) => {
+        const isCur = idx === curIdx;
+        const border = isCur ? '1.5px solid rgba(16,185,129,0.72)' : '1px solid rgba(148,163,184,0.18)';
+        const bg = isCur ? 'rgba(16,185,129,0.10)' : 'rgba(148,163,184,0.06)';
+        return (
+          `<div style="padding:8px 10px;border-radius:10px;border:${border};background:${bg}">` +
+          `<div style="font-size:12px;font-weight:600">${isCur ? '🟢 此刻 · ' : ''}${esc(s.label)} <span class="meta">(${esc(s.rangeText)})</span></div>` +
+          `<div class="meta" style="margin-top:4px">${esc(s.activity)}</div>` +
+          `</div>`
+        );
+      }).join('')
+      : '<span class="meta">暂无今日日程</span>';
+  }
+
+  const previewEl = document.getElementById('compPromptPreview');
+  if (previewEl) {
+    previewEl.textContent = data?.promptPreview
+      ? `唤醒实际注入预览：${data.promptPreview}`
+      : '当前已关闭唤醒注入，不会向对话追加心情与日常行。';
+  }
+}
+
+async function refreshCompanionState({ fillForm = false } = {}) {
+  if (typeof loadAgySchedule === 'function') void loadAgySchedule({ fillForm });
+  try {
+    const r = await api('/api/companion/status');
+    if (r?.ok) renderCompanionState(r, { fillForm });
+  } catch {}
+}
+
+document.querySelectorAll('[data-comp-preset]').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    const preset = btn.dataset.compPreset || 'calm';
+    btn.disabled = true;
+    try {
+      const r = await api('/api/companion/mood', 'POST', { preset });
+      if (r?.ok) {
+        renderCompanionState(r, { fillForm: false });
+        showConsoleToast(`已调整心情为「${r.mood?.label || preset}」`);
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+});
+
+document.getElementById('compSaveCfgBtn')?.addEventListener('click', async function () {
+  const msgEl = document.getElementById('compCfgMsg');
+  this.disabled = true;
+  if (msgEl) { msgEl.textContent = '保存中…'; msgEl.className = 'meta'; }
+  try {
+    const payload = {
+      moodEnabled: Boolean(document.getElementById('compMoodEnabled')?.checked),
+      scheduleEnabled: Boolean(document.getElementById('compScheduleEnabled')?.checked),
+      injectPrompt: Boolean(document.getElementById('compInjectPrompt')?.checked),
+    };
+    const r = await api('/api/companion/config', 'POST', { config: payload });
+    if (r?.ok) {
+      renderCompanionState(r, { fillForm: true });
+      if (msgEl) { msgEl.textContent = '✅ 已保存并立即生效'; msgEl.className = 'meta ok'; }
+      showConsoleToast('✅ 已保存心情与日程开关');
+    } else if (msgEl) {
+      msgEl.textContent = '❌ ' + (r?.error || '保存失败');
+      msgEl.className = 'meta err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('compRegenScheduleBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  try {
+    const r = await api('/api/companion/schedule/regenerate', 'POST', {});
+    if (r?.ok) {
+      renderCompanionState(r, { fillForm: false });
+      showConsoleToast('📅 已重新生成今日生活日程');
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+// ── AGY 每日日程（全天时间线 · 联动 AGY 生图工作室穿搭/场景） ─────────────────
+let agySchActiveDay = 'today';
+let agySchLastStatus = null;
+let agySchCfgLoaded = false;
+
+function renderAgySchedule(data, { fillForm = false } = {}) {
+  if (data) agySchLastStatus = data;
+  const st = agySchLastStatus;
+  if (!st) return;
+
+  const cfg = st.config || {};
+  if (fillForm || !agySchCfgLoaded) {
+    agySchCfgLoaded = true;
+    const enEl = document.getElementById('agySchEnabled');
+    if (enEl) enEl.checked = cfg.enabled !== false;
+    const linkEl = document.getElementById('agySchLinkStudio');
+    if (linkEl) linkEl.checked = cfg.linkImageStudio !== false;
+    const hourEl = document.getElementById('agySchGenHour');
+    if (hourEl) hourEl.value = String(cfg.generateHour ?? 22);
+    const bgEl = document.getElementById('agySchFixedBg');
+    if (bgEl && document.activeElement !== bgEl) bgEl.value = cfg.fixedBackground || '';
+  }
+
+  document.getElementById('agySchTodayBtn')?.classList.toggle('primary', agySchActiveDay === 'today');
+  document.getElementById('agySchTomorrowBtn')?.classList.toggle('primary', agySchActiveDay === 'tomorrow');
+
+  const dayObj = agySchActiveDay === 'tomorrow' ? st.tomorrow : st.today;
+  const badgeEl = document.getElementById('agySchDayTypeBadge');
+  if (badgeEl) {
+    if (dayObj) {
+      badgeEl.textContent = `${dayObj.date} ${dayObj.weekday || ''} · ${dayObj.dayTypeName || '日常'} (${dayObj.source === 'llm' ? 'AI生成' : '本地生成'})`;
+    } else {
+      badgeEl.textContent = agySchActiveDay === 'tomorrow' ? '明日日程尚未生成（可点击重新生成）' : '暂无日程';
+    }
+  }
+
+  const timelineEl = document.getElementById('agySchTimeline');
+  if (!timelineEl) return;
+  const slots = Array.isArray(dayObj?.slots) ? dayObj.slots : [];
+  if (!slots.length) {
+    timelineEl.innerHTML = `<div class="meta" style="grid-column:1/-1;padding:8px 0">${agySchActiveDay === 'tomorrow' ? '明天日程尚未自动生成（每晚定时生成，或直接点上方「✨ 重新生成当前页日程」）。' : '暂无今天日程记录。'}</div>`;
+    return;
+  }
+
+  const curStart = agySchActiveDay === 'today' ? st.currentSlot?.start : '';
+  const escHtml = typeof esc === 'function' ? esc : (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  timelineEl.innerHTML = slots.map((s) => {
+    const isNow = Boolean(curStart && s.start === curStart);
+    const outfitLine = [s.outfit, s.outfitNote].filter(Boolean).join(' · ');
+    return `<div style="padding:10px;border-radius:10px;border:1px solid ${isNow ? 'var(--accent, #60a5fa)' : 'var(--border-subtle)'};background:var(--surface)">
+      <div class="row" style="justify-content:space-between;align-items:center;gap:6px">
+        <strong style="font-size:12px">${escHtml(s.start)} ~ ${escHtml(s.end)}</strong>
+        <div class="row" style="gap:4px">
+          ${isNow ? '<span class="pill g" style="font-size:10.5px">此刻</span>' : ''}
+          ${s.adjusted ? '<span class="pill b" style="font-size:10.5px">已微调</span>' : ''}
+          ${s.mood ? `<span class="pill" style="font-size:10.5px">${escHtml(s.mood)}</span>` : ''}
+        </div>
+      </div>
+      <div style="font-size:12.5px;margin-top:6px;font-weight:500">${escHtml(s.activity)}</div>
+      ${s.scene ? `<div class="meta" style="font-size:11px;margin-top:4px">📍 场景：${escHtml(s.scene)}</div>` : ''}
+      ${outfitLine ? `<div class="meta" style="font-size:11px">👗 穿搭：${escHtml(outfitLine)}</div>` : ''}
+      ${s.props ? `<div class="meta" style="font-size:11px">🎒 手边：${escHtml(s.props)}</div>` : ''}
+      ${s.withWhom ? `<div class="meta" style="font-size:11px">👥 同伴：${escHtml(s.withWhom)}</div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+async function loadAgySchedule({ fillForm = false } = {}) {
+  if (!document.getElementById('agySchTimeline')) return;
+  try {
+    const r = await api('/api/agy-schedule/status');
+    if (r?.ok) renderAgySchedule(r, { fillForm });
+  } catch {}
+}
+
+document.getElementById('agySchTodayBtn')?.addEventListener('click', () => {
+  agySchActiveDay = 'today';
+  renderAgySchedule(null);
+});
+document.getElementById('agySchTomorrowBtn')?.addEventListener('click', () => {
+  agySchActiveDay = 'tomorrow';
+  renderAgySchedule(null);
+});
+document.getElementById('agySchSaveCfgBtn')?.addEventListener('click', async function () {
+  const msgEl = document.getElementById('agySchMsg');
+  this.disabled = true;
+  if (msgEl) { msgEl.textContent = '保存中…'; msgEl.className = 'meta'; }
+  try {
+    const payload = {
+      enabled: document.getElementById('agySchEnabled')?.checked !== false,
+      linkImageStudio: document.getElementById('agySchLinkStudio')?.checked !== false,
+      generateHour: Number(document.getElementById('agySchGenHour')?.value ?? 22),
+      fixedBackground: document.getElementById('agySchFixedBg')?.value?.trim() || '',
+    };
+    const r = await api('/api/agy-schedule/config', 'POST', { config: payload });
+    if (r?.ok) {
+      if (msgEl) { msgEl.textContent = '✅ 已保存'; msgEl.className = 'meta ok'; }
+      showConsoleToast('✅ AGY 每日日程配置已保存');
+      await loadAgySchedule({ fillForm: true });
+    } else if (msgEl) {
+      msgEl.textContent = '❌ ' + (r?.error || '保存失败');
+      msgEl.className = 'meta err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+document.getElementById('agySchRegenBtn')?.addEventListener('click', async function () {
+  const msgEl = document.getElementById('agySchMsg');
+  this.disabled = true;
+  if (msgEl) { msgEl.textContent = '生成中…'; msgEl.className = 'meta'; }
+  try {
+    const reqText = document.getElementById('agySchSpecialReq')?.value?.trim() || '';
+    const r = await api('/api/agy-schedule/generate', 'POST', {
+      day: agySchActiveDay,
+      specialRequest: reqText,
+    });
+    if (r?.ok) {
+      if (msgEl) { msgEl.textContent = `✅ 已生成 ${r.date} 日程`; msgEl.className = 'meta ok'; }
+      showConsoleToast(`🗓️ 已生成 ${r.date} 日程`);
+      await loadAgySchedule();
+    } else if (msgEl) {
+      msgEl.textContent = '❌ ' + (r?.error || '生成失败');
+      msgEl.className = 'meta err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+// ── 按群说话风格学习与审核流 ──────────────────────────────────────────────────
+const gsUiState = { status: '', scope: '', cfgLoaded: false };
+
+function renderGroupStyles(data) {
+  const cfg = data?.config || {};
+  const stats = data?.stats || {};
+  const items = Array.isArray(data?.items) ? data.items : [];
+  const groups = Array.isArray(data?.groups) ? data.groups : [];
+
+  const pendingBadge = document.getElementById('gsPendingBadge');
+  if (pendingBadge) {
+    const pCnt = Number(stats.pending) || 0;
+    const aCnt = Number(stats.approved) || 0;
+    pendingBadge.textContent = `待审 ${pCnt} · 已启用 ${aCnt}`;
+    pendingBadge.className = pCnt > 0 ? 'pill y' : 'pill g';
+  }
+  if (!gsUiState.cfgLoaded) {
+    gsUiState.cfgLoaded = true;
+    const chk = document.getElementById('gsEnabled');
+    if (chk) chk.checked = cfg.enabled !== false;
+  }
+
+  const sel = document.getElementById('gsGroupSelect');
+  if (sel && groups.length) {
+    const prev = sel.value;
+    const opts = ['<option value="">全部白名单群</option>'];
+    for (const g of groups) {
+      opts.push(`<option value="${esc(g.key)}">${esc(g.label || g.key)}</option>`);
+    }
+    sel.innerHTML = opts.join('');
+    if (prev && [...sel.options].some((o) => o.value === prev)) {
+      sel.value = prev;
+    } else if (!gsUiState.scope && groups[0]?.key) {
+      sel.value = groups[0].key;
+      gsUiState.scope = groups[0].key;
+    }
+  }
+
+  const box = document.getElementById('gsList');
+  if (!box) return;
+  if (!items.length) {
+    box.innerHTML = '<span class="meta">当前筛选条件下暂无群聊画风条目；可选中一个群点击「✨ 从本群近期聊天学习画风」或手动添加。</span>';
+    return;
+  }
+  box.innerHTML = items.map((it) => {
+    const statusPill = it.status === 'approved'
+      ? '<span class="pill g">✅ 已批准</span>'
+      : (it.status === 'rejected' ? '<span class="pill r">❌ 已拒绝</span>' : '<span class="pill y">⏳ 待审核</span>');
+    const btns = [];
+    if (it.status !== 'approved') btns.push(`<button type="button" class="small primary" data-gs-act="approve" data-gs-id="${esc(it.id)}">✅ 批准</button>`);
+    if (it.status !== 'rejected') btns.push(`<button type="button" class="small" data-gs-act="reject" data-gs-id="${esc(it.id)}">❌ 拒绝</button>`);
+    if (it.status !== 'pending') btns.push(`<button type="button" class="small" data-gs-act="pending" data-gs-id="${esc(it.id)}">↩ 撤回待审</button>`);
+    btns.push(`<button type="button" class="small danger" data-gs-act="delete" data-gs-id="${esc(it.id)}">🗑️</button>`);
+    return (
+      `<div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,0.18);background:rgba(148,163,184,0.06);display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">` +
+      `<div style="flex:1;min-width:min(220px,100%)">` +
+      `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${statusPill}<code>${esc(it.scope)}</code><strong>${esc(it.situation)}</strong> → <span>${esc(it.expression)}</span></div>` +
+      (it.sample ? `<div class="meta" style="margin-top:4px">群友原话参考：${esc(it.sample)}</div>` : '') +
+      `</div>` +
+      `<div style="display:flex;gap:6px;flex-wrap:wrap">${btns.join('')}</div>` +
+      `</div>`
+    );
+  }).join('');
+
+  box.querySelectorAll('[data-gs-act]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.gsId || '';
+      const action = btn.dataset.gsAct || '';
+      btn.disabled = true;
+      try {
+        const r = await api('/api/group-styles/review', 'POST', { id, action });
+        if (r?.ok) {
+          showConsoleToast(action === 'approve' ? '✅ 已批准并生效于对应群聊' : '已更新审核状态');
+          await refreshGroupStyles();
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
+let gsListReqSeq = 0;
+
+async function refreshGroupStyles() {
+  const seq = ++gsListReqSeq;
+  const reqScope = gsUiState.scope;
+  const reqStatus = gsUiState.status;
+  try {
+    const q = new URLSearchParams();
+    if (reqScope) q.set('scope', reqScope);
+    if (reqStatus) q.set('status', reqStatus);
+    const r = await api(`/api/group-styles?${q.toString()}`);
+    if (seq !== gsListReqSeq || reqScope !== gsUiState.scope || reqStatus !== gsUiState.status) return;
+    if (r?.ok) renderGroupStyles(r);
+  } catch {}
+}
+
+document.getElementById('gsGroupSelect')?.addEventListener('change', (ev) => {
+  gsUiState.scope = ev.target.value || '';
+  void refreshGroupStyles();
+});
+document.querySelectorAll('[data-gs-status]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    gsUiState.status = btn.dataset.gsStatus || '';
+    document.querySelectorAll('[data-gs-status]').forEach((b) => b.classList.toggle('is-active', b === btn));
+    void refreshGroupStyles();
+  });
+});
+document.getElementById('gsRefreshBtn')?.addEventListener('click', () => void refreshGroupStyles());
+document.getElementById('gsSaveCfgBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  try {
+    const enabled = Boolean(document.getElementById('gsEnabled')?.checked);
+    const r = await api('/api/group-styles/config', 'POST', { enabled });
+    if (r?.ok) {
+      showConsoleToast(enabled ? '✅ 已启用按群画风注入' : '已暂停按群画风注入');
+      await refreshGroupStyles();
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+document.getElementById('gsLearnBtn')?.addEventListener('click', async function () {
+  const scope = document.getElementById('gsGroupSelect')?.value || '';
+  const msg = document.getElementById('gsLearnMsg');
+  if (!scope) {
+    showConsoleToast('请先在下拉框选择一个具体 QQ 群');
+    return;
+  }
+  this.disabled = true;
+  if (msg) { msg.textContent = '⏳ 正在分析本群近期聊天…'; msg.className = 'meta'; }
+  try {
+    const r = await api('/api/group-styles/learn', 'POST', { scope });
+    if (r?.ok) {
+      const cnt = Array.isArray(r.added) ? r.added.length : 0;
+      if (msg) { msg.textContent = `✅ 从 ${r.sampledCount || 0} 条聊天提炼了 ${cnt} 条待审画风`; msg.className = 'meta ok'; }
+      showConsoleToast(`✨ 提炼 ${cnt} 条待审群画风`);
+      await refreshGroupStyles();
+    } else {
+      if (msg) { msg.textContent = '❌ ' + (r?.error || '提取失败'); msg.className = 'meta err'; }
+      showConsoleToast('❌ ' + (r?.error || '提取失败'));
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+async function submitManualGroupStyle(autoApprove) {
+  const scope = document.getElementById('gsGroupSelect')?.value || '';
+  const sitEl = document.getElementById('gsAddSit');
+  const expEl = document.getElementById('gsAddExp');
+  const situation = sitEl?.value?.trim() || '';
+  const expression = expEl?.value?.trim() || '';
+  if (!scope) { showConsoleToast('请先选择一个具体 QQ 群'); return; }
+  if (!situation || !expression) { showConsoleToast('请填写情境和表达风格'); return; }
+  const r = await api('/api/group-styles/add', 'POST', { scope, situation, expression, autoApprove });
+  if (r?.ok) {
+    if (sitEl) sitEl.value = '';
+    if (expEl) expEl.value = '';
+    showConsoleToast(autoApprove ? '⚡ 已添加并批准启用' : '➕ 已加入待审列表');
+    await refreshGroupStyles();
+  } else {
+    showConsoleToast('❌ ' + (r?.error || '添加失败'));
+  }
+}
+document.getElementById('gsAddBtn')?.addEventListener('click', () => void submitManualGroupStyle(false));
+document.getElementById('gsAddApprovedBtn')?.addEventListener('click', () => void submitManualGroupStyle(true));
+
+// ── 「人设与声线」顶部液态分段导航切换与记忆 ────────────────────────────────
+const PERSONA_TAB_KEY = 'hakimi_persona_tab';
+let currentPersonaTab = 'role';
+try {
+  const savedTab = localStorage.getItem(PERSONA_TAB_KEY);
+  if (['role', 'studio', 'voice', 'mood', 'style', 'stickers'].includes(savedTab)) currentPersonaTab = savedTab;
+} catch {}
+
+function setPersonaMainTab(tab) {
+  const valid = ['role', 'studio', 'voice', 'mood', 'style', 'stickers'];
+  currentPersonaTab = valid.includes(tab) ? tab : 'role';
+  try { localStorage.setItem(PERSONA_TAB_KEY, currentPersonaTab); } catch {}
+  document.querySelectorAll('#personaMainTabs [data-persona-tab]').forEach((btn) => {
+    const active = btn.dataset.personaTab === currentPersonaTab;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+  document.querySelectorAll('[data-persona-panel]').forEach((panel) => {
+    const k = panel.dataset.personaPanel;
+    const visible = k === currentPersonaTab;
+    panel.classList.toggle('persona-tab-hidden', !visible);
+    if (k === 'studio' || k === 'voice' || k === 'mood' || k === 'stickers') {
+      panel.classList.add('span-all');
+    }
+  });
+  if (currentPersonaTab === 'studio' && typeof loadRefImages === 'function') {
+    void loadRefImages();
+  }
+  if (currentPersonaTab === 'voice' && typeof syncTtsEnginePanels === 'function') {
+    syncTtsEnginePanels();
+  }
+  if (currentPersonaTab === 'mood' && typeof loadAgySchedule === 'function') {
+    void loadAgySchedule();
+  }
+  if (currentPersonaTab === 'stickers') {
+    if (typeof loadStickerManager === 'function') void loadStickerManager();
+    if (typeof loadKaomojiConfig === 'function') void loadKaomojiConfig();
+  }
+  const seg = document.getElementById('personaMainTabs')?.__lgSeg;
+  if (seg && typeof seg.sync === 'function') {
+    requestAnimationFrame(() => seg.sync());
+  }
+}
+
+(function initPersonaMainTabs() {
+  const tabs = document.getElementById('personaMainTabs');
+  if (!tabs) return;
+  tabs.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-persona-tab]');
+    if (btn) setPersonaMainTab(btn.dataset.personaTab);
+  });
+  if (typeof mountLiquidSegmented === 'function') {
+    const seg = mountLiquidSegmented(tabs, {
+      itemSelector: '[data-persona-tab]',
+      activeClass: 'is-active',
+      onPick: (btn) => setPersonaMainTab(btn.dataset.personaTab),
+    });
+    if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
+  }
+  setPersonaMainTab(currentPersonaTab);
+})();
+

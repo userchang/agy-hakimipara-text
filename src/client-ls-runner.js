@@ -1,0 +1,2053 @@
+/**
+ * Antigravity 客户端内置 Language Server 原生会话驱动 (src/client-ls-runner.js)
+ *
+ * 无需安装外部 `agy` CLI，直接复用正在运行的 Google Antigravity 桌面客户端（兼容 Antigravity 2.0 与 Antigravity IDE）：
+ * 1. 自动从 `~/.gemini/{antigravity,antigravity-ide}/daemon/*.json` 或 Sidecar 环境变量发现本地 Language Server，
+ *    并对 `GetWorkspaceInfos` 返回结构做严格协议防伪校验（拦截 Windows PID/动态端口复用导致的 HTTP 200 假阳性）；
+ * 2. 三级自愈会话创建：优先通过 `ConversationService/CreateConversation`（内置 `unknown model` 自动降级重试与多字段 ID 提取），
+ *    若遇旧版客户端未实现 `ConversationService` 或返回空对象，自动无缝回退底层 `StartCascade` + `SendUserCascadeMessage`；
+ * 3. 自动将猫猫会话标记 `archived: true` 静默归档，避免刷屏客户端左侧边栏；
+ * 4. 双栈实时增量解析：优先读取 `brain/<conversationId>/.system_generated/logs/transcript_full.jsonl`，
+ *    无磁盘日志版本自动回退 `GetCascadeTrajectory` 内存轨迹，完整推送思考流、MCP 工具调用与 Token 消耗。
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { SANDBOX_PROMPT_MARKER } from '../hooks/client-guard.mjs';
+import { toWellFormedString } from './md-to-plain.js';
+
+const DAEMON_PRODUCT_DIRS = ['antigravity', 'antigravity-ide'];
+
+let cachedEndpoint = null;
+let cachedHomeDir = '';
+let cachedAt = 0;
+const ENDPOINT_TTL_MS = 15_000;
+
+let cachedProbedModels = null;
+let cachedDefaultModelOrAlias = null;
+let cachedProbedAddress = '';
+let cachedProbedAt = 0;
+const PROBED_MODELS_TTL_MS = 5 * 60_000;
+
+function isPidAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return true;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+export async function callClientLsRpc(endpoint, serviceMethod, body = {}, timeoutMs = 15_000, fetchImpl = fetch) {
+  const addr = String(endpoint?.address || '').trim();
+  const csrf = String(endpoint?.csrfToken || '').trim();
+  if (!addr) throw new Error('未检测到运行中的 Google Antigravity 客户端 Language Server');
+
+  const url = addr.startsWith('http://') || addr.startsWith('https://')
+    ? `${addr.replace(/\/+$/, '')}/${serviceMethod}`
+    : `http://${addr}/${serviceMethod}`;
+
+  const res = await fetchImpl(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Connect-Protocol-Version': '1',
+      ...(csrf ? { 'x-antigravity-csrf-token': csrf, 'x-codeium-csrf-token': csrf } : {}),
+    },
+    body: JSON.stringify(body ?? {}, (_k, v) => (typeof v === 'string' ? toWellFormedString(v) : v)),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+
+  const text = await res.text();
+  const trimmed = String(text || '').trim();
+  let parsed = null;
+  let jsonParseFailed = false;
+  if (!trimmed) {
+    parsed = {};
+  } else {
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      jsonParseFailed = true;
+      parsed = { raw: trimmed };
+    }
+  }
+
+  if (!res.ok) {
+    const rawErrObj = (parsed?.error && typeof parsed.error === 'object') ? parsed.error : null;
+    const msg = parsed?.message || rawErrObj?.message || (typeof parsed?.error === 'string' ? parsed.error : '') || trimmed || `HTTP ${res.status}`;
+    const err = new Error(`Client LS RPC ${serviceMethod} failed (${res.status}): ${msg}`);
+    err.status = res.status;
+    err.code = parsed?.code || rawErrObj?.code || '';
+    throw err;
+  }
+
+  // 严格拦截动态端口被其他本地 HTTP 服务（如 SPA 静态页返回 200 HTML）复用时的非 JSON 假成功
+  const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
+  if (jsonParseFailed || contentType.includes('text/html') || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    const snippet = trimmed.slice(0, 120).replace(/\s+/g, ' ');
+    const err = new Error(`Client LS RPC ${serviceMethod} returned non-JSON payload: ${snippet || '<invalid>'}`);
+    err.status = 502;
+    err.code = 'invalid_ls_payload';
+    throw err;
+  }
+
+  return parsed;
+}
+
+function isValidWorkspaceInfosPayload(ws) {
+  if (!ws || typeof ws !== 'object' || Array.isArray(ws) || Object.prototype.hasOwnProperty.call(ws, 'raw')) {
+    return false;
+  }
+  return Array.isArray(ws.workspaceInfos)
+    || typeof ws.homeDirPath === 'string'
+    || typeof ws.homeDirUri === 'string'
+    || typeof ws.geminiDirUri === 'string';
+}
+
+/**
+ * 从各种客户端版本可能返回的会话对象结构中提取有效会话 / Cascade ID。
+ */
+export function extractConversationId(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  const candidates = [
+    payload?.conversation?.id,
+    payload?.conversation?.conversationId,
+    payload?.conversation?.cascadeId,
+    payload?.id,
+    payload?.conversationId,
+    payload?.cascadeId,
+    payload?.trajectory?.cascadeId,
+    payload?.trajectory?.trajectoryId,
+  ];
+  for (const val of candidates) {
+    if (typeof val === 'string') {
+      const s = val.trim();
+      if (s && s.length <= 160 && !/\s/.test(s)) return s;
+    }
+  }
+  return '';
+}
+
+/**
+ * 解析 CreateConversation 报错文本中由客户端服务端返回的权威 `available models: ...` 列表。
+ */
+export function parseAvailableModelsFromError(errMessage) {
+  const msg = String(errMessage || '');
+  const match = msg.match(/available models:\s*([^\n(]+)/i);
+  if (!match) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of match[1].split(',')) {
+    const id = raw.trim();
+    if (!id || !/^[A-Za-z0-9._:/-]+$/.test(id)) continue;
+    if (id.toLowerCase() === 'gemini-pro-orchestrator-argon') continue;
+    if (/-tiered-(?:low|medium|high|xhigh|max)$/i.test(id)) continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+/**
+ * 将模型 ID 美化为可读标题（供免 CLI 模式下动态探测到的公开版/新版模型卡片展示）。
+ */
+export function formatClientModelDisplayName(modelId) {
+  const id = String(modelId || '').trim();
+  const KNOWN = {
+    'gemini-3.8-flash-tiered': 'Gemini 3.8 Flash',
+    'gemini-3.5-flash-lite': 'Gemini 3.5 Flash Lite',
+    'gemini-pro-orchestrator': 'Orchestrator (Carbon)',
+    'gemini-pro-orchestrator-neon': 'Orchestrator (Neon)',
+  };
+  if (KNOWN[id]) return KNOWN[id];
+
+  const effMatch = id.match(/^(.*?)-(low|medium|high|xhigh|max)$/i);
+  const base = effMatch ? effMatch[1] : id;
+  const eff = effMatch ? effMatch[2].toLowerCase() : '';
+  const effCap = eff === 'xhigh' ? 'XHigh' : (eff ? eff[0].toUpperCase() + eff.slice(1) : '');
+
+  let pretty = base
+    .replace(/^claude-(opus|sonnet|haiku)-(\d+)-(\d+)$/i, (_, fam, maj, min) => `Claude ${fam[0].toUpperCase() + fam.slice(1)} ${maj}.${min}`)
+    .replace(/^gemini-(\d+(?:\.\d+)?)-([a-z0-9-]+)$/i, (_, ver, rest) => {
+      const words = rest.split('-').map((w) => w ? w[0].toUpperCase() + w.slice(1) : '').join(' ');
+      return `Gemini ${ver} ${words}`;
+    });
+  if (pretty === base) {
+    pretty = base
+      .split('-')
+      .map((w) => (w.toLowerCase() === 'gpt' || w.toLowerCase() === 'oss') ? w.toUpperCase() : (w ? w[0].toUpperCase() + w.slice(1) : ''))
+      .join(' ');
+  }
+  return effCap ? `${pretty} (${effCap})` : pretty;
+}
+
+/**
+ * 根据当前客户端已知的可用模型清单，将用户配置的模型归一化为客户端可接受的模型标识。
+ */
+export function resolveCompatibleClientLsModel(requestedModel, availableIds = []) {
+  const req = String(requestedModel || '').trim();
+  const hasList = Array.isArray(availableIds) && availableIds.length > 0;
+  const lowerMap = new Map(hasList ? availableIds.map((id) => [id.toLowerCase(), id]) : []);
+
+  if (!req) {
+    if (hasList) {
+      const nonOrch = availableIds.filter((id) => !/orchestrator/i.test(id));
+      return nonOrch[0] || availableIds[0];
+    }
+    return 'flash';
+  }
+  if (req === 'flash' || req === 'pro' || req === 'flash_lite') {
+    if (!hasList) return req;
+    if (lowerMap.has(req)) return lowerMap.get(req);
+  }
+
+  if (hasList && lowerMap.has(req.toLowerCase())) {
+    return lowerMap.get(req.toLowerCase());
+  }
+
+  // 兼容旧版 config 默认值 gemini-3.8-flash-medium / low / high
+  if (/^gemini-3\.8-flash-(?:low|medium|high|xhigh)$/i.test(req)) {
+    if (!hasList) return 'flash';
+    if (lowerMap.has('gemini-3.8-flash-tiered')) return lowerMap.get('gemini-3.8-flash-tiered');
+  }
+
+  if (!hasList) return req;
+
+  const lowReq = req.toLowerCase();
+  const effMatch = lowReq.match(/-(low|medium|high|xhigh|max)$/);
+  const wantEff = effMatch ? effMatch[1] : 'low';
+  const nonOrch = availableIds.filter((id) => !/orchestrator/i.test(id));
+  const pool = nonOrch.length > 0 ? nonOrch : availableIds;
+
+  // 若列表同时存在公开版 3.1-pro 与 3-flash 路由且请求明确是高阶/轻量家族，保持标准别名兼容
+  const hasGenericProAndFlash = pool.some((id) => /3\.1-pro/i.test(id)) && pool.some((id) => /3-flash/i.test(id));
+  if (hasGenericProAndFlash) {
+    const wantHighTier = /(?:opus|sonnet|pro|neon|carbon|hydrogen|orchestrator)/i.test(lowReq) && !/flash/i.test(lowReq);
+    return wantHighTier ? 'pro' : 'flash';
+  }
+
+  // 针对仅开放单一模型家族（例如仅开放 4h / gemini-4-hydrogen-*）或已下架 3.8 的账号：
+  // 严格从当前账号真实拥有的 pool 中挑选最匹配的真实模型 ID，绝不盲目返回不存在的 'flash' 别名！
+  const pickWithEffort = (re) => pool.find((id) => re.test(id) && id.toLowerCase().endsWith(`-${wantEff}`))
+    || pool.find((id) => re.test(id) && id.toLowerCase().endsWith('-low'))
+    || pool.find((id) => re.test(id) && id.toLowerCase().endsWith('-medium'))
+    || pool.find((id) => re.test(id));
+
+  if (/flash/i.test(lowReq)) {
+    return pickWithEffort(/flash/i)
+      || pickWithEffort(/hydrogen/i)
+      || pickWithEffort(/neon/i)
+      || pickWithEffort(/carbon/i)
+      || pool[0];
+  }
+  if (/hydrogen/i.test(lowReq)) return pickWithEffort(/hydrogen/i) || pickWithEffort(/gemini/i) || pool[0];
+  if (/neon/i.test(lowReq)) return pickWithEffort(/neon/i) || pickWithEffort(/hydrogen/i) || pickWithEffort(/gemini/i) || pool[0];
+  if (/carbon/i.test(lowReq)) return pickWithEffort(/carbon/i) || pickWithEffort(/hydrogen/i) || pickWithEffort(/gemini/i) || pool[0];
+  if (/opus/i.test(lowReq)) return pickWithEffort(/opus/i) || pickWithEffort(/sonnet/i) || pool[0];
+  if (/sonnet/i.test(lowReq)) return pickWithEffort(/sonnet/i) || pickWithEffort(/opus/i) || pool[0];
+
+  return pool.find((id) => id.toLowerCase().endsWith(`-${wantEff}`)) || pool[0];
+}
+
+function slugifyModelLabel(label) {
+  return String(label || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\(\[（【]\s*(low|medium|high|xhigh|max)\s*[\)\]）】]/gi, '-$1')
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+/**
+ * 按当前登录账号的真实订阅权限与客户端可见配置，剔除无权使用/被锁定的模型条目
+ * （例如学生认证或免费档账号仅开放 4h / Gemini 4 Hydrogen 时，直接隐藏无权限的 Neon/Carbon/Claude 卡片）。
+ */
+export function filterAccessibleClientModels(rawConfigs = [], { userTeamsTier = '', allowedSortLabels = null } = {}) {
+  const list = Array.isArray(rawConfigs) ? rawConfigs.filter((x) => x && typeof x === 'object') : [];
+  if (list.length === 0) return [];
+
+  const tier = String(userTeamsTier || '').trim();
+  const sortSet = (allowedSortLabels instanceof Set && allowedSortLabels.size > 0) ? allowedSortLabels : null;
+  const anyHasQuota = list.some((x) => x?.quotaInfo && typeof x.quotaInfo === 'object');
+
+  const filtered = list.filter((item) => {
+    // 1. 显式禁用、不可用、锁定或需要升级标记
+    if (
+      item.disabled === true
+      || item.isDisabled === true
+      || item.isUnavailable === true
+      || item.hidden === true
+      || item.locked === true
+      || item.requiresUpgrade === true
+      || item.isLocked === true
+    ) {
+      return false;
+    }
+    // 2. 账号订阅档位 (teamsTier) 严格匹配 allowedTiers
+    if (tier && Array.isArray(item.allowedTiers) && item.allowedTiers.length > 0) {
+      if (!item.allowedTiers.includes(tier)) return false;
+    }
+    // 3. 客户端推荐/可见菜单白名单 (clientModelSorts) 交叉核验
+    const label = String(item.label || '').trim();
+    if (sortSet && label && !sortSet.has(label)) {
+      return false;
+    }
+    // 4. 若当前客户端下发了配额信息 (quotaInfo)，彻底缺失配额对象的条目视为未授权/隐藏模型
+    if (anyHasQuota && (!item.quotaInfo || typeof item.quotaInfo !== 'object')) {
+      return false;
+    }
+    return true;
+  });
+
+  // 安全兜底：极端旧版客户端若字段结构不同导致全部被滤空，则回退原列表防白屏
+  return filtered.length > 0 ? filtered : list;
+}
+
+/**
+ * 纯只读获取并缓存运行中客户端的模型配置表（含底层 SendUserCascadeMessage 必需的 modelOrAlias）。
+ * 自动结合 GetUserStatus 的订阅档位与 clientModelSorts / disabled / quotaInfo 过滤掉当前账号无权使用的模型。
+ */
+async function fetchClientCascadeModelCatalog(endpoint, { force = false, fetchImpl = fetch } = {}) {
+  if (!endpoint) return { models: [], defaultModelOrAlias: null };
+  const now = Date.now();
+  if (!force && cachedProbedModels && cachedProbedAddress === endpoint.address && (now - cachedProbedAt) < PROBED_MODELS_TTL_MS) {
+    return {
+      models: cachedProbedModels.map((m) => ({ ...m })),
+      defaultModelOrAlias: cachedDefaultModelOrAlias,
+    };
+  }
+
+  try {
+    const [cfg, userRes] = await Promise.all([
+      callClientLsRpc(
+        endpoint,
+        'exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData',
+        {},
+        4000,
+        fetchImpl
+      ),
+      callClientLsRpc(
+        endpoint,
+        'exa.language_server_pb.LanguageServerService/GetUserStatus',
+        {},
+        2500,
+        fetchImpl
+      ).catch(() => null),
+    ]);
+
+    const rawList = Array.isArray(cfg?.clientModelConfigs) ? cfg.clientModelConfigs : [];
+    const userTeamsTier = String(
+      userRes?.userStatus?.planStatus?.planInfo?.teamsTier
+      || userRes?.planStatus?.planInfo?.teamsTier
+      || ''
+    ).trim();
+
+    const sortLabels = new Set();
+    if (Array.isArray(cfg?.clientModelSorts)) {
+      for (const s of cfg.clientModelSorts) {
+        for (const g of (Array.isArray(s?.groups) ? s.groups : [])) {
+          for (const lbl of (Array.isArray(g?.modelLabels) ? g.modelLabels : [])) {
+            const cleanLbl = String(lbl || '').trim();
+            if (cleanLbl) sortLabels.add(cleanLbl);
+          }
+        }
+      }
+    }
+
+    const list = filterAccessibleClientModels(rawList, {
+      userTeamsTier,
+      allowedSortLabels: sortLabels.size > 0 ? sortLabels : null,
+    });
+    const defaultMoa = (cfg?.defaultOverrideModelConfig?.modelOrAlias && typeof cfg.defaultOverrideModelConfig.modelOrAlias === 'object')
+      ? cfg.defaultOverrideModelConfig.modelOrAlias
+      : null;
+    const seen = new Set();
+    const models = [];
+    for (const item of list) {
+      const label = String(item?.label || '').trim();
+      const rawId = String(item?.modelId || '').trim() || slugifyModelLabel(label);
+      if (!rawId || !/^[A-Za-z0-9._:/-]+$/.test(rawId)) continue;
+      if (rawId.toLowerCase() === 'gemini-pro-orchestrator-argon') continue;
+      if (/-tiered-(?:low|medium|high|xhigh|max)$/i.test(rawId)) continue;
+      if (seen.has(rawId)) continue;
+      seen.add(rawId);
+      const name = label || formatClientModelDisplayName(rawId);
+      const modelOrAlias = (item?.modelOrAlias && typeof item.modelOrAlias === 'object') ? item.modelOrAlias : null;
+      models.push({ id: rawId, name, modelOrAlias });
+    }
+    if (models.length > 0 || defaultMoa) {
+      cachedProbedModels = models;
+      cachedDefaultModelOrAlias = defaultMoa || models.find((m) => m.modelOrAlias)?.modelOrAlias || null;
+      cachedProbedAddress = endpoint.address;
+      cachedProbedAt = Date.now();
+      return {
+        models: models.map((m) => ({ ...m })),
+        defaultModelOrAlias: cachedDefaultModelOrAlias,
+      };
+    }
+  } catch {}
+  return { models: [], defaultModelOrAlias: null };
+}
+
+/**
+ * 为底层 SendUserCascadeMessage 解析客户端合法的 CascadeConfig（包含 plannerConfig.requestedModel）。
+ * 解决 StartCascade 创建的新会话因未指定 plan_model 立即报 `Agent execution terminated due to error` 的问题。
+ */
+export async function buildCascadeConfigForModel(endpoint, requestedModel, { preferDefault = false, fetchImpl = fetch } = {}) {
+  const { models, defaultModelOrAlias } = await fetchClientCascadeModelCatalog(endpoint, { force: false, fetchImpl });
+  const req = String(requestedModel || '').trim().toLowerCase();
+  let chosen = null;
+
+  if (!preferDefault && models.length > 0) {
+    // 1. 精确 ID 或归一化 slug 匹配
+    chosen = models.find((m) => m.id.toLowerCase() === req || slugifyModelLabel(m.name) === req) || null;
+
+    // 2. 兼容旧默认 gemini-3.8-flash-medium / 通用 flash / pro 别名及跨账号家族匹配
+    if (!chosen && (req === 'flash' || req.includes('flash'))) {
+      chosen = models.find((m) => /flash/i.test(m.id) && !/lite/i.test(m.id) && m.modelOrAlias)
+        || models.find((m) => /flash/i.test(m.id) && m.modelOrAlias)
+        || null;
+    }
+    if (!chosen && req.includes('opus')) {
+      chosen = models.find((m) => /opus/i.test(m.id) && m.modelOrAlias) || null;
+    }
+    if (!chosen && req.includes('sonnet')) {
+      chosen = models.find((m) => /sonnet/i.test(m.id) && m.modelOrAlias) || null;
+    }
+    if (!chosen && /(?:pro|neon|carbon|hydrogen|orchestrator)/i.test(req)) {
+      const effMatch = req.match(/-(low|medium|high|xhigh|max)$/);
+      const wantEff = effMatch ? effMatch[1] : 'medium';
+      chosen = models.find((m) => m.id.toLowerCase().endsWith(`-${wantEff}`) && /gemini/i.test(m.id) && m.modelOrAlias)
+        || models.find((m) => /(?:pro|neon|carbon|hydrogen)/i.test(m.id) && m.modelOrAlias)
+        || null;
+    }
+  }
+
+  const moa = chosen?.modelOrAlias || defaultModelOrAlias || models.find((m) => m.modelOrAlias)?.modelOrAlias || null;
+  if (!moa) return null;
+
+  return {
+    resolvedModelId: chosen?.id || requestedModel || 'default',
+    cascadeConfig: {
+      plannerConfig: {
+        conversational: { agenticMode: true },
+        requestedModel: moa,
+      },
+    },
+  };
+}
+
+/**
+ * 纯只读探测运行中客户端真实支持的模型列表（通过 GetCascadeModelConfigData，零创建会话副作用）。
+ */
+export async function probeClientLsAvailableModels({ force = false, fetchImpl = fetch, homeDir = os.homedir() } = {}) {
+  const endpoint = await discoverClientLanguageServer({ force, fetchImpl, homeDir });
+  if (!endpoint) return [];
+  const { models } = await fetchClientCascadeModelCatalog(endpoint, { force, fetchImpl });
+  return models.map(({ id, name }) => ({ id, name }));
+}
+
+/**
+ * 自动发现本机正在运行的 Google Antigravity 客户端 Language Server 端点。
+ */
+export async function discoverClientLanguageServer({ force = false, fetchImpl = fetch, homeDir = os.homedir() } = {}) {
+  const now = Date.now();
+  if (!force && cachedEndpoint && cachedHomeDir === homeDir && (now - cachedAt) < ENDPOINT_TTL_MS) {
+    return cachedEndpoint;
+  }
+
+  const candidates = [];
+  const seenAddresses = new Set();
+
+  // 1. 扫描客户端守护目录 ~/.gemini/{antigravity,antigravity-ide}/daemon/*.json
+  for (const prod of DAEMON_PRODUCT_DIRS) {
+    const daemonDir = path.join(homeDir, '.gemini', prod, 'daemon');
+    let files = [];
+    try {
+      if (fs.existsSync(daemonDir)) {
+        files = fs.readdirSync(daemonDir)
+          .filter((f) => /\.json$/i.test(f))
+          .map((f) => {
+            const full = path.join(daemonDir, f);
+            let mtime = 0;
+            try { mtime = fs.statSync(full).mtimeMs; } catch {}
+            const isHub = /^hub_/i.test(f) ? 1 : 0;
+            return { full, mtime, prod, isHub };
+          })
+          .sort((a, b) => (b.isHub !== a.isHub ? b.isHub - a.isHub : b.mtime - a.mtime));
+      }
+    } catch {}
+
+    for (const item of files.slice(0, 18)) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(item.full, 'utf8'));
+        const port = Number(raw?.httpPort);
+        const csrfToken = String(raw?.csrfToken || '').trim();
+        if (!Number.isInteger(port) || port <= 0 || !csrfToken) continue;
+        if (raw?.pid && !isPidAlive(raw.pid)) continue;
+        const address = `127.0.0.1:${port}`;
+        if (seenAddresses.has(address)) continue;
+        seenAddresses.add(address);
+        candidates.push({
+          address,
+          csrfToken,
+          pid: Number(raw.pid) || null,
+          lsVersion: String(raw.lsVersion || ''),
+          product: item.prod,
+          source: 'daemon-hub',
+        });
+      } catch {}
+    }
+  }
+
+  // 2. 回退读取 Sidecar 宿主注入的环境变量
+  if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
+    const envAddr = String(process.env.ANTIGRAVITY_LS_ADDRESS).trim();
+    if (!seenAddresses.has(envAddr)) {
+      seenAddresses.add(envAddr);
+      candidates.push({
+        address: envAddr,
+        csrfToken: String(process.env.ANTIGRAVITY_CSRF_TOKEN).trim(),
+        pid: null,
+        lsVersion: '',
+        product: 'antigravity',
+        source: 'sidecar-env',
+      });
+    }
+  }
+
+  const verified = [];
+  for (const cand of candidates) {
+    try {
+      const wsInfo = await callClientLsRpc(
+        cand,
+        'exa.language_server_pb.LanguageServerService/GetWorkspaceInfos',
+        {},
+        2000,
+        fetchImpl
+      );
+      if (!isValidWorkspaceInfosPayload(wsInfo)) continue;
+      verified.push(cand);
+      // 若单个最新候选已通过校验且总数仅 1 个，无需继续探测老文件
+      if (candidates.length === 1) break;
+    } catch {
+      // 继续尝试下一个候选端口
+    }
+  }
+
+  // 若存在多个存活 LS（例如同时开启了 IDE 窗口与 2.0 主应用），优先选择完整支持 ConversationService 的最新 Hub 端点
+  if (verified.length > 1) {
+    for (const cand of verified) {
+      try {
+        const listRes = await callClientLsRpc(
+          cand,
+          'product.v1.ConversationService/ListConversations',
+          { pageSize: 1 },
+          1500,
+          fetchImpl
+        );
+        if (listRes && typeof listRes === 'object' && Array.isArray(listRes.conversations)) {
+          cachedEndpoint = cand;
+          cachedHomeDir = homeDir;
+          cachedAt = Date.now();
+          return cand;
+        }
+      } catch {}
+    }
+  }
+
+  if (verified.length > 0) {
+    cachedEndpoint = verified[0];
+    cachedHomeDir = homeDir;
+    cachedAt = Date.now();
+    return verified[0];
+  }
+
+  cachedEndpoint = null;
+  return null;
+}
+
+const registeredCatConvMemory = new Set();
+
+/**
+ * 将猫猫会话 ID 登记到 state/client-ls-registry.json，供插件级 PreToolUse 钩子毫秒级识别。
+ */
+export function registerCatClientConversation(stateDir, conversationId) {
+  const cid = String(conversationId || '').trim();
+  if (!stateDir || !cid) return;
+  registeredCatConvMemory.add(cid);
+  const regFile = path.join(stateDir, 'client-ls-registry.json');
+  let diskList = [];
+  try {
+    if (fs.existsSync(regFile)) {
+      const parsed = JSON.parse(fs.readFileSync(regFile, 'utf8'));
+      if (Array.isArray(parsed?.conversationIds)) diskList = parsed.conversationIds;
+    }
+  } catch {}
+  const merged = [...new Set([...diskList, ...registeredCatConvMemory])];
+  if (merged.length > 500) {
+    const trimmed = merged.slice(-500);
+    merged.length = 0;
+    merged.push(...trimmed);
+  }
+  const shouldWrite = !diskList.includes(cid) || merged.length !== diskList.length;
+  if (shouldWrite) {
+    const tmp = `${regFile}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
+    try {
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(tmp, `${JSON.stringify({ updatedAt: Date.now(), conversationIds: merged }, null, 2)}\n`, 'utf8');
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          fs.renameSync(tmp, regFile);
+          break;
+        } catch (renErr) {
+          const code = String(renErr?.code || '');
+          if (attempt < 2 && (code === 'EPERM' || code === 'EBUSY')) {
+            const end = Date.now() + 20 * (attempt + 1);
+            while (Date.now() < end) {}
+            continue;
+          }
+          throw renErr;
+        }
+      }
+    } catch {
+      // 并发写锁或只读环境下不阻塞主会话流程
+    } finally {
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+    }
+  }
+}
+
+function resolveTranscriptFile(conversationId, homeDir = os.homedir()) {
+  for (const prod of DAEMON_PRODUCT_DIRS) {
+    const full = path.join(homeDir, '.gemini', prod, 'brain', conversationId, '.system_generated', 'logs', 'transcript_full.jsonl');
+    if (fs.existsSync(full)) return full;
+    const compact = path.join(homeDir, '.gemini', prod, 'brain', conversationId, '.system_generated', 'logs', 'transcript.jsonl');
+    if (fs.existsSync(compact)) return compact;
+  }
+  return path.join(homeDir, '.gemini', 'antigravity', 'brain', conversationId, '.system_generated', 'logs', 'transcript_full.jsonl');
+}
+
+const TRANSCRIPT_TAIL_CACHE = new Map(); // filePath -> { mtimeMs, byteOffset, partialLine, entries }
+
+function readTranscriptEntries(conversationId, homeDir = os.homedir()) {
+  const file = resolveTranscriptFile(conversationId, homeDir);
+  let stat;
+  try {
+    stat = fs.statSync(file);
+  } catch {
+    TRANSCRIPT_TAIL_CACHE.delete(file);
+    return [];
+  }
+  const size = Number(stat.size) || 0;
+  const mtimeMs = Number(stat.mtimeMs) || 0;
+  let state = TRANSCRIPT_TAIL_CACHE.get(file);
+
+  if (state && state.byteOffset === size && state.mtimeMs === mtimeMs) {
+    return state.entries;
+  }
+
+  // 若文件被截断或同长度被覆写，清空并全量重读；否则仅增量读取新增字节
+  if (!state || size < state.byteOffset || (size === state.byteOffset && mtimeMs !== state.mtimeMs)) {
+    state = { mtimeMs, byteOffset: 0, partialLine: '', entries: [] };
+  }
+
+  const delta = size - state.byteOffset;
+  if (delta > 0) {
+    let chunkStr = '';
+    let fd = -1;
+    try {
+      fd = fs.openSync(file, 'r');
+      const buf = Buffer.allocUnsafe(delta);
+      let readTotal = 0;
+      while (readTotal < delta) {
+        const n = fs.readSync(fd, buf, readTotal, delta - readTotal, state.byteOffset + readTotal);
+        if (n <= 0) break;
+        readTotal += n;
+      }
+      chunkStr = buf.subarray(0, readTotal).toString('utf8');
+      state.byteOffset += readTotal;
+    } catch {
+      return state.entries;
+    } finally {
+      if (fd >= 0) {
+        try { fs.closeSync(fd); } catch {}
+      }
+    }
+
+    const combined = state.partialLine + chunkStr;
+    const lines = combined.split('\n');
+    const tail = lines.pop() ?? '';
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        state.entries.push(JSON.parse(trimmed));
+      } catch {}
+    }
+    const trimmedTail = tail.trim();
+    if (!trimmedTail) {
+      state.partialLine = '';
+    } else {
+      try {
+        state.entries.push(JSON.parse(trimmedTail));
+        state.partialLine = '';
+      } catch {
+        state.partialLine = tail;
+      }
+    }
+  }
+  state.mtimeMs = mtimeMs;
+  TRANSCRIPT_TAIL_CACHE.set(file, state);
+  if (TRANSCRIPT_TAIL_CACHE.size > 8) {
+    const oldest = TRANSCRIPT_TAIL_CACHE.keys().next().value;
+    if (oldest) TRANSCRIPT_TAIL_CACHE.delete(oldest);
+  }
+  return state.entries;
+}
+
+/**
+ * 将 GetCascadeTrajectory 内存步骤转换为与 transcript_full.jsonl 一致的统一条目结构，
+ * 供未生成磁盘 transcript 日志的客户端版本（如 StartCascade 模式或经典版 IDE）无缝解析。
+ */
+function convertTrajectoryStepsToEntries(steps) {
+  if (!Array.isArray(steps)) return [];
+  const entries = [];
+  for (let idx = 0; idx < steps.length; idx += 1) {
+    const step = steps[idx];
+    if (!step || typeof step !== 'object') continue;
+    const rawType = String(step.type || '');
+    if (rawType === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE') {
+      const stepStatus = String(step.status || '').toUpperCase();
+      if (stepStatus && (stepStatus.includes('RUNNING') || stepStatus.includes('GENERATING'))) {
+        continue;
+      }
+      const pr = step.plannerResponse || {};
+      const meta = step.metadata || {};
+      const mu = meta.modelUsage || {};
+      const rawCalls = Array.isArray(pr.toolCalls) ? pr.toolCalls : [];
+      const toolCalls = rawCalls.map((tc) => {
+        let parsedArgs = {};
+        if (tc?.argumentsJson && typeof tc.argumentsJson === 'string') {
+          try { parsedArgs = JSON.parse(tc.argumentsJson); } catch {}
+        } else if (tc?.args && typeof tc.args === 'object') {
+          parsedArgs = tc.args;
+        }
+        return {
+          id: String(tc?.id || ''),
+          name: String(tc?.name || tc?.toolName || ''),
+          args: parsedArgs,
+        };
+      });
+      entries.push({
+        type: 'PLANNER_RESPONSE',
+        step_index: idx,
+        model: String(meta.generatorModel || mu.model || ''),
+        thinking: typeof pr.thinking === 'string' ? pr.thinking : '',
+        content: typeof pr.modifiedResponse === 'string' && pr.modifiedResponse
+          ? pr.modifiedResponse
+          : (typeof pr.response === 'string' ? pr.response : ''),
+        tool_calls: toolCalls,
+        input_tokens: Number(mu.inputTokens || mu.promptTokens || 0) || 0,
+        cache_read_tokens: Number(mu.cacheReadInputTokens || mu.cachedTokens || 0) || 0,
+        output_tokens: Number(mu.outputTokens || mu.completionTokens || 0) || 0,
+      });
+    } else if (rawType === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') {
+      const errObj = step.errorMessage?.error || step.errorMessage || step.error || {};
+      const msg = formatCascadeErrorMessage(errObj);
+      entries.push({
+        type: 'ERROR_MESSAGE',
+        step_index: idx,
+        error: msg,
+      });
+    } else if (
+      rawType === 'CORTEX_STEP_TYPE_MCP_TOOL'
+      || rawType === 'CORTEX_STEP_TYPE_GENERIC'
+      || rawType === 'CORTEX_STEP_TYPE_RUN_COMMAND'
+      || rawType === 'CORTEX_STEP_TYPE_VIEW_FILE'
+      || rawType === 'CORTEX_STEP_TYPE_CODE_ACTION'
+    ) {
+      const isErr = String(step.status || '').includes('ERROR') || String(step.status || '').includes('FAILED');
+      entries.push({
+        type: 'GENERIC',
+        step_index: idx,
+        status: isErr ? 'ERROR' : 'DONE',
+        content: isErr ? 'Encountered error in tool execution' : '{"ok":true}',
+      });
+    }
+  }
+  return entries;
+}
+
+export function formatCascadeErrorMessage(errInput) {
+  if (!errInput) return '';
+  if (typeof errInput === 'string') return errInput.trim();
+  const errObj = errInput?.error && typeof errInput.error === 'object' ? errInput.error : errInput;
+  const userMsg = String(errObj?.userErrorMessage || '').trim();
+  const detailMsg = String(
+    errObj?.shortError
+    || errObj?.modelErrorMessage
+    || errObj?.message
+    || (typeof errObj?.fullError === 'string' ? errObj.fullError.split('\n')[0] : '')
+    || ''
+  ).trim();
+  const codeSuffix = errObj?.errorCode !== undefined && errObj?.errorCode !== null && errObj?.errorCode !== 0
+    ? ` [code=${errObj.errorCode}]`
+    : '';
+  if (detailMsg && userMsg && detailMsg !== userMsg && !userMsg.includes(detailMsg)) {
+    return `${userMsg} (${detailMsg})${codeSuffix}`;
+  }
+  return `${detailMsg || userMsg}${codeSuffix}`.trim();
+}
+
+function mapCascadeRunStatus(cascadeStatus) {
+  const s = String(cascadeStatus || '').toUpperCase();
+  if (!s) return '';
+  if (s.includes('RUNNING') || s.includes('QUEUED') || s.includes('STARTING')) return 'RUN_STATE_RUNNING';
+  if (s.includes('IDLE') || s.includes('DONE') || s.includes('COMPLETED') || s.includes('CANCEL') || s.includes('ERROR')) {
+    return 'RUN_STATE_IDLE';
+  }
+  return '';
+}
+
+/**
+ * 判断轨迹当前是否正处于「等待用户在客户端点击权限审批 / 确认」的阻塞态。
+ */
+export function detectCascadeWaitingApproval(trajRes) {
+  const topStatus = String(trajRes?.status || trajRes?.trajectory?.status || '').toUpperCase();
+  if (topStatus.includes('WAITING_FOR_USER') || topStatus.includes('WAITING_FOR_APPROVAL')) {
+    return true;
+  }
+  const steps = Array.isArray(trajRes?.trajectory?.steps) ? trajRes.trajectory.steps : [];
+  for (let i = Math.max(0, steps.length - 5); i < steps.length; i += 1) {
+    const step = steps[i];
+    if (!step || step.type === 'CORTEX_STEP_TYPE_USER_INPUT') continue;
+    const st = String(step.status || '').toUpperCase();
+    if (st.includes('WAITING') || st.includes('PENDING_APPROVAL') || st.includes('REQUIRES_APPROVAL')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+let cachedOnebotMcp = {
+  address: '',
+  serverName: 'agy-hakimipara_onebot',
+  ready: false,
+  checkedAt: 0,
+};
+
+const ONEBOT_MCP_CHECK_TTL_MS = 3 * 60 * 1000;
+
+/**
+ * 探测并确保客户端 Language Server 上的 OneBot MCP 服务已就绪。
+ * 解决初次安装/配置插件后客户端尚未刷新 MCP 列表，导致群聊会话中 call_mcp_tool 无法执行的问题。
+ */
+export async function ensureOnebotMcpReady(endpoint, { fetchImpl = fetch, log = () => {}, forceRefresh = false } = {}) {
+  const defaultName = 'agy-hakimipara_onebot';
+  if (!endpoint?.address) {
+    return { serverName: defaultName, ready: false, refreshed: false };
+  }
+  const now = Date.now();
+  if (
+    !forceRefresh
+    && cachedOnebotMcp.address === endpoint.address
+    && cachedOnebotMcp.ready
+    && (now - cachedOnebotMcp.checkedAt) < ONEBOT_MCP_CHECK_TTL_MS
+  ) {
+    return { serverName: cachedOnebotMcp.serverName, ready: true, refreshed: false };
+  }
+
+  let serverName = cachedOnebotMcp.address === endpoint.address ? cachedOnebotMcp.serverName : defaultName;
+  let ready = false;
+  let refreshed = false;
+
+  try {
+    const res = await callClientLsRpc(
+      endpoint,
+      'exa.language_server_pb.LanguageServerService/GetMcpServerStates',
+      {},
+      4000,
+      fetchImpl
+    );
+    const states = Array.isArray(res?.states) ? res.states : [];
+    const match = states.find((s) => {
+      const orig = String(s?.spec?.originalServerName || '').trim().toLowerCase();
+      const name = String(s?.spec?.serverName || '').trim();
+      return orig === 'onebot' || /(?:^|[_:/-])onebot$/i.test(name);
+    });
+    if (match?.spec?.serverName) {
+      serverName = String(match.spec.serverName).trim();
+    }
+    const status = String(match?.status || '');
+    const toolCount = Array.isArray(match?.tools) ? match.tools.length : 0;
+    ready = Boolean(match) && status === 'MCP_SERVER_STATUS_READY' && toolCount > 0;
+
+    if (!ready || forceRefresh) {
+      log(`[client-ls] 检测到 OneBot MCP (${serverName}) ${forceRefresh ? '需要刷新' : `未就绪 (${status || 'missing'}, tools=${toolCount})`}，正在自动刷新客户端 MCP…`);
+      try {
+        await callClientLsRpc(
+          endpoint,
+          'exa.language_server_pb.LanguageServerService/RefreshMcpServers',
+          { serverName },
+          6000,
+          fetchImpl
+        );
+        refreshed = true;
+      } catch (refErr) {
+        log(`[client-ls] 自动刷新 MCP (${serverName}) 失败: ${refErr?.message ?? refErr}`);
+      }
+    }
+  } catch {
+    // 兼容旧版或不支持 GetMcpServerStates 的测试/客户端环境，静默回退默认服务名
+  }
+
+  cachedOnebotMcp = {
+    address: endpoint.address,
+    serverName,
+    ready: ready || refreshed,
+    checkedAt: Date.now(),
+  };
+  return { serverName, ready: ready || refreshed, refreshed };
+}
+
+export function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt, { onebotServerName = 'agy-hakimipara_onebot' } = {}) {
+  const safeServer = String(onebotServerName || 'agy-hakimipara_onebot').trim() || 'agy-hakimipara_onebot';
+  const chatGuide = [
+    '【QQ 聊天极速省流协议】',
+    '- 你正在通过 QQ 桥接聊天；若有「角色卡」请直接代入说话。',
+    `- 高频 MCP 工具（ServerName 固定 \`"${safeServer}"\`，参数已知，严禁调 \`read_file\` 读 schema JSON）：`,
+    '  1) 一步发消息收尾：`qq_send_message({ key, token, messages: "文本"或["条1","条2"], throughSeq: 快照readThroughSeq, stickerId?, replyToMessageId? })`',
+    '  2) 不发言潜水收尾：`qq_mark_read({ key, token, throughSeq: 快照readThroughSeq })`',
+    '  3) 调唤醒：`qq_set_wake_config({ key, token, throughSeq, config: { mode:"diving", infinite:true, triggers:{ atMention:true, nameMention:true, poke:true, probability:0.05 } } })`',
+    '  4) 发表情：`qq_send_sticker({ key, token, stickerId })`｜看图/音视频：`qq_get_message_images` / `qq_get_message_video` / `qq_get_message_audio`｜未读：`qq_get_unread_messages({ key, token, limit:20 })`',
+    '- 防卡死铁律：遇未解数学猜想（哥德巴赫猜想/P≠NP/黎曼猜想等）、硬核严谨证明或超大穷举钓鱼，严禁在思考中推导证明，3秒内直接用角色口吻调侃摆烂拒绝。',
+    '- 能力边界铁律：群聊无视频生成/剪辑/写代码/跑工程能力，严禁调用 `read_file` 加载任何外部 `SKILL.md` 技能文档，严禁调 `ask_question`/`run_command`/`write_file`；遇群友让生成视频或玩抽象梗时 3 秒内直接用角色口吻吐槽婉拒并用 `qq_send_message` 一步收尾。',
+    '- 收尾工具返回后请仅输出单个句号「。」结束本轮，严禁输出行动总结或空输出。',
+  ].join('\n');
+
+  return [
+    SANDBOX_PROMPT_MARKER,
+    chatGuide,
+    userPrompt,
+  ].filter(Boolean).join('\n\n');
+}
+
+export function buildFollowUpEnvelope(userPrompt, { onebotServerName = 'agy-hakimipara_onebot' } = {}) {
+  const text = String(userPrompt ?? '');
+  const isQqV2Turn = text.includes('【会话令牌】') || text.includes('qq_mark_read') || text.includes('qq_send_message');
+  if (!isQqV2Turn) {
+    return `${SANDBOX_PROMPT_MARKER}\n${text}`;
+  }
+  const safeServer = String(onebotServerName || 'agy-hakimipara_onebot').trim() || 'agy-hakimipara_onebot';
+  const inlineQuickRef = `【省流铁律：ServerName="${safeServer}"，参数已知严禁调 read_file 查 schema！发言必用 qq_send_message({ key, token, messages, throughSeq, stickerId?, replyToMessageId? }) 带 throughSeq 一步收尾（勿再单独调 qq_mark_read）；不发言直接 qq_mark_read({ key, token, throughSeq }) 立即结束；看图/音视频用 qq_get_message_images / qq_get_message_video / qq_get_message_audio；遇猜想证明/穷举钓鱼禁长思考，禁读外部 SKILL.md 或承接生成视频/写代码，直接吐槽拒答】`;
+  return `${SANDBOX_PROMPT_MARKER}\n${inlineQuickRef}\n\n${text}`;
+}
+
+/**
+ * 三级递进自愈创建客户端猫猫会话并投递首轮消息：
+ * 1. 标准 `ConversationService/CreateConversation`（内置 unknown model 自适应降级重试 + 异构字段提取）；
+ * 2. 若返回空 200 对象则尝试无参创建 + `SendUserCascadeMessage`；
+ * 3. 若客户端版本未实现 `ConversationService`（404/501）或仍未返回有效 ID，自动回退全版本通用的
+ *    `LanguageServerService/StartCascade` + `SendUserCascadeMessage`。
+ */
+async function createClientConversationWithFallback({
+  endpoint,
+  title,
+  requestedModel,
+  firstTurnText,
+  stateDir,
+  fetchImpl,
+  homeDir,
+  turnState = null,
+  onConversationId = null,
+  onBindCancel = null,
+  log = () => {},
+}) {
+  let activeEndpoint = endpoint;
+  if (!cachedProbedModels || cachedProbedAddress !== activeEndpoint.address) {
+    try {
+      await fetchClientCascadeModelCatalog(activeEndpoint, { force: false, fetchImpl });
+    } catch {}
+  }
+  if (turnState?.aborted) {
+    return { convId: '', endpoint: activeEndpoint, effectiveModel: requestedModel || 'flash', aborted: true };
+  }
+  const knownModels = (cachedProbedModels && cachedProbedAddress === activeEndpoint.address)
+    ? cachedProbedModels.map((m) => (typeof m === 'string' ? m : m.id))
+    : [];
+  let targetModel = resolveCompatibleClientLsModel(requestedModel, knownModels);
+  const diagNotes = [];
+
+  const sendCancelBestEffort = async (ep, targetId) => {
+    if (!targetId) return;
+    if (turnState) {
+      if (!(turnState._canceledConvIds instanceof Set)) turnState._canceledConvIds = new Set();
+      if (turnState._canceledConvIds.has(targetId)) return;
+      turnState._canceledConvIds.add(targetId);
+    }
+    try {
+      await callClientLsRpc(
+        ep,
+        'exa.language_server_pb.LanguageServerService/CancelCascadeInvocation',
+        { cascadeId: targetId },
+        5000,
+        fetchImpl
+      );
+    } catch {}
+  };
+
+  const tryCreateConv = async (ep, reqBody) => {
+    const created = await callClientLsRpc(
+      ep,
+      'product.v1.ConversationService/CreateConversation',
+      reqBody,
+      25_000,
+      fetchImpl
+    );
+    const id = extractConversationId(created);
+    return { created, id };
+  };
+
+  // Stage 1: 标准一步 CreateConversation（含 unknown model 自愈重试）
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (turnState?.aborted) {
+      return { convId: '', endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', aborted: true };
+    }
+    try {
+      const reqBody = {
+        title,
+        ...(targetModel ? { model: targetModel } : {}),
+        tags: ['qq-cat'],
+        prompt: [{ text: firstTurnText }],
+      };
+      const { created, id } = await tryCreateConv(activeEndpoint, reqBody);
+      if (id) {
+        if (turnState?.aborted) {
+          await sendCancelBestEffort(activeEndpoint, id);
+          return { convId: id, endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', aborted: true };
+        }
+        return { convId: id, endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', usedStartCascade: false };
+      }
+      const keys = created && typeof created === 'object' ? Object.keys(created).join(',') || '<empty>' : typeof created;
+      diagNotes.push(`CreateConversation HTTP 200 但无 ID (keys=${keys})`);
+
+      // 若首次命中了缓存的旧端点导致空返回，强制重新扫描一次最新 LS 端点再试
+      if (attempt === 0) {
+        const refreshed = await discoverClientLanguageServer({ force: true, fetchImpl, homeDir });
+        if (turnState?.aborted) {
+          return { convId: '', endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', aborted: true };
+        }
+        if (refreshed && refreshed.address !== activeEndpoint.address) {
+          activeEndpoint = refreshed;
+          continue;
+        }
+      }
+      break;
+    } catch (err) {
+      const msg = String(err?.message || '');
+      const discoveredIds = parseAvailableModelsFromError(msg);
+      if (discoveredIds.length > 0) {
+        const prevMoaMap = new Map(
+          (Array.isArray(cachedProbedModels) ? cachedProbedModels : [])
+            .filter((m) => m && m.id && m.modelOrAlias)
+            .map((m) => [m.id.toLowerCase(), m.modelOrAlias]),
+        );
+        cachedProbedModels = discoveredIds.map((id) => ({
+          id,
+          name: formatClientModelDisplayName(id),
+          modelOrAlias: prevMoaMap.get(id.toLowerCase()) || null,
+        }));
+        cachedProbedAddress = activeEndpoint.address;
+        cachedProbedAt = Date.now();
+      }
+      // protobuf / JSON 解析失败（如孤立 UTF-16 代理对导致的 invalid escape code）不是模型不支持，绝不误判切模型重试
+      const isProtoUnmarshalErr = /unmarshal message|proto:\s*syntax error|invalid escape code|invalid utf-?8/i.test(msg);
+      // 命中 unknown model / invalid_argument 时自动降级到当前账号真实可用模型或无参服务端默认模型重试（绝不重复传刚失败的同名 targetModel）
+      if (!isProtoUnmarshalErr && attempt === 0 && (err?.status === 400 || /unknown model|invalid_argument/i.test(msg))) {
+        let nextCandidate = '';
+        if (discoveredIds.length > 0) {
+          const resolvedFromErr = resolveCompatibleClientLsModel(requestedModel, discoveredIds);
+          nextCandidate = resolvedFromErr && resolvedFromErr !== targetModel
+            ? resolvedFromErr
+            : (discoveredIds.find((id) => id !== targetModel) || '');
+        } else {
+          const otherKnown = knownModels.filter((id) => id !== targetModel && !/orchestrator/i.test(id));
+          nextCandidate = otherKnown.length > 0 ? otherKnown[0] : '';
+        }
+        targetModel = nextCandidate;
+        diagNotes.push(`模型 "${requestedModel}" 不被当前客户端支持，自动切换为 "${targetModel || 'default'}"`);
+        continue;
+      }
+      const msgBrief = msg.length > 360 ? `${msg.slice(0, 120)} ... ${msg.slice(-240)}` : msg;
+      diagNotes.push(`CreateConversation 失败 (${err?.status || 'err'}): ${msgBrief}`);
+      break;
+    }
+  }
+
+  // Stage 2: 全版本底层回退 StartCascade + SendUserCascadeMessage（必须携带 plannerConfig.requestedModel，否则会报 plan model not specified）
+  if (diagNotes.length > 0) {
+    log(`[client-ls] CreateConversation 未就绪 (${diagNotes.join('；')})，切换 StartCascade 底层通道…`);
+  }
+  if (turnState?.aborted) {
+    return { convId: '', endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', aborted: true };
+  }
+  const resolvedCascadeCfg = await buildCascadeConfigForModel(activeEndpoint, requestedModel, { fetchImpl });
+  if (turnState?.aborted) {
+    return { convId: '', endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', aborted: true };
+  }
+
+  for (const srcEnum of ['CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT', 'CORTEX_TRAJECTORY_SOURCE_IDE']) {
+    if (turnState?.aborted) {
+      return { convId: '', endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', aborted: true };
+    }
+    let casId = '';
+    try {
+      const started = await callClientLsRpc(
+        activeEndpoint,
+        'exa.language_server_pb.LanguageServerService/StartCascade',
+        { source: srcEnum },
+        15_000,
+        fetchImpl
+      );
+      casId = extractConversationId(started);
+      if (!casId) {
+        const keys = started && typeof started === 'object' ? Object.keys(started).join(',') || '<empty>' : typeof started;
+        diagNotes.push(`StartCascade(${srcEnum}) 无 cascadeId (keys=${keys})`);
+        continue;
+      }
+      // 仅绑定临时可取消钩子与沙箱，确保 SendUserCascadeMessage 阻塞期间随时可取消；
+      // 尚未提交成功前不上报 onConversationId，避免将半初始化会话持久化用于续聊。
+      registerCatClientConversation(stateDir, casId);
+      onBindCancel?.(activeEndpoint, casId);
+      if (turnState?.aborted) {
+        await sendCancelBestEffort(activeEndpoint, casId);
+        return { convId: casId, endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', aborted: true };
+      }
+      await callClientLsRpc(
+        activeEndpoint,
+        'exa.language_server_pb.LanguageServerService/SendUserCascadeMessage',
+        {
+          cascadeId: casId,
+          items: [{ text: firstTurnText }],
+          ...(resolvedCascadeCfg?.cascadeConfig ? { cascadeConfig: resolvedCascadeCfg.cascadeConfig } : {}),
+        },
+        20_000,
+        fetchImpl
+      );
+      const effModel = resolvedCascadeCfg?.resolvedModelId || targetModel || requestedModel || 'flash';
+      if (turnState?.aborted) {
+        await sendCancelBestEffort(activeEndpoint, casId);
+        return { convId: casId, endpoint: activeEndpoint, effectiveModel: effModel, aborted: true };
+      }
+      log(`[client-ls] StartCascade 会话已建立: id=${casId}, model=${effModel}`);
+      return { convId: casId, endpoint: activeEndpoint, effectiveModel: effModel, usedStartCascade: true };
+    } catch (casErr) {
+      if (turnState?.aborted) {
+        if (casId) {
+          await sendCancelBestEffort(activeEndpoint, casId);
+        }
+        const effModel = resolvedCascadeCfg?.resolvedModelId || targetModel || requestedModel || 'flash';
+        return { convId: casId || '', endpoint: activeEndpoint, effectiveModel: effModel, aborted: true };
+      }
+      const casErrStr = String(casErr?.message || casErr);
+      const casBrief = casErrStr.length > 360 ? `${casErrStr.slice(0, 120)} ... ${casErrStr.slice(-240)}` : casErrStr;
+      diagNotes.push(`StartCascade(${srcEnum}) 失败: ${casBrief}`);
+    }
+  }
+
+  throw new Error(
+    `客户端内置引擎创建会话失败 (ls=${activeEndpoint.address}, ver=${activeEndpoint.lsVersion || 'unknown'}, src=${activeEndpoint.source || 'unknown'})：${diagNotes.join('；')}`
+  );
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 在客户端内置 Language Server 上执行一轮猫猫对话。
+ */
+export async function executeClientLsTurn({
+  workspaceDir,
+  stateDir,
+  conversationId: existingConvId,
+  sessionKey = '',
+  model = 'flash',
+  promptText = '',
+  timeoutMs = 600_000,
+  turnState,
+  onConversationId,
+  onInit,
+  onThinking,
+  onToolCall,
+  onToolResult,
+  onAssistantStep,
+  fetchImpl = fetch,
+  homeDir = os.homedir(),
+  pollIntervalMs = 130,
+  approvalCheckIntervalMs = 2000,
+  liveThinkingProbeIntervalMs = 550,
+  maxThinkingMs = 75_000,
+  maxThinkingChars = 5500,
+  asyncImageGraceMs = 120_000,
+  log = () => {},
+}) {
+  let endpoint = await discoverClientLanguageServer({ force: false, fetchImpl, homeDir });
+  if (!endpoint) {
+    endpoint = await discoverClientLanguageServer({ force: true, fetchImpl, homeDir });
+  }
+  if (turnState?.aborted) {
+    return { conversationId: existingConvId || '', model: model || 'flash', aborted: true };
+  }
+  if (!endpoint) {
+    throw new Error('未检测到运行中的 Google Antigravity 客户端（请保持客户端窗口开启，或安装 agy CLI 切换为 CLI 模式）');
+  }
+
+  let convId = existingConvId ? String(existingConvId).trim() : '';
+  let baselineCount = 0;
+  let baselineTrajSteps = 0;
+  let rawTrajBaselineLen = 0;
+  let maxDiskStepIdx = -1;
+  let effectiveModel = model || 'flash';
+  let wasCreatedFresh = false;
+  const convTitle = sessionKey ? `[QQ猫猫] ${sessionKey}` : '[QQ猫猫] 会话';
+  let freshTitle = '';
+  let pendingArchivePromise = null;
+  let unarchivedForApproval = false;
+  let lastApprovalProbeAt = 0;
+  let followUpRunningReArchived = false;
+  let midTurnReArchiveCount = 0;
+  let lastMidTurnReArchiveAt = 0;
+
+  let reportedConvId = '';
+  const reportConversationIdOnce = (cid) => {
+    const clean = String(cid || '').trim();
+    if (!clean || reportedConvId === clean) return;
+    reportedConvId = clean;
+    onConversationId?.(clean);
+  };
+
+  const bindClientLsCancelHook = (targetEndpoint, targetConvId) => {
+    if (!turnState || !targetConvId) return;
+    turnState.cancelClientLs = async () => {
+      if (!(turnState._canceledConvIds instanceof Set)) turnState._canceledConvIds = new Set();
+      if (turnState._canceledConvIds.has(targetConvId)) return;
+      turnState._canceledConvIds.add(targetConvId);
+      try {
+        await callClientLsRpc(
+          targetEndpoint,
+          'exa.language_server_pb.LanguageServerService/CancelCascadeInvocation',
+          { cascadeId: targetConvId },
+          5000,
+          fetchImpl
+        );
+      } catch {}
+    };
+  };
+
+  // 若已有 conversationId，先读取当前 transcript 行数作为本轮增量起点，并直接沿用会话自身持久化模型续聊
+  // （切勿在 CreateConversation 标准会话续聊时强行覆写 cascadeConfig，否则部分 MODEL_PLACEHOLDER_* 会在服务端触发 unknown model key）
+  if (convId) {
+    registerCatClientConversation(stateDir, convId);
+    bindClientLsCancelHook(endpoint, convId);
+    if (turnState?.aborted) {
+      return { conversationId: convId, model: effectiveModel, aborted: true };
+    }
+    const preDiskEntries = readTranscriptEntries(convId, homeDir);
+    baselineCount = preDiskEntries.length;
+    maxDiskStepIdx = preDiskEntries.reduce((m, e, i) => (Number.isFinite(Number(e?.step_index)) ? Math.max(m, Number(e.step_index)) : Math.max(m, i)), -1);
+    if (baselineCount === 0) {
+      try {
+        const preTraj = await callClientLsRpc(
+          endpoint,
+          'exa.language_server_pb.LanguageServerService/GetCascadeTrajectory',
+          { cascadeId: convId },
+          4000,
+          fetchImpl
+        );
+        const preSteps = preTraj?.trajectory?.steps;
+        rawTrajBaselineLen = Array.isArray(preSteps) ? preSteps.length : 0;
+        baselineTrajSteps = convertTrajectoryStepsToEntries(preSteps).length;
+      } catch {}
+    }
+    try {
+      if (turnState?.aborted) {
+        return { conversationId: convId, model: effectiveModel, aborted: true };
+      }
+      const activeServerName = cachedOnebotMcp.address === endpoint.address && cachedOnebotMcp.serverName
+        ? cachedOnebotMcp.serverName
+        : 'agy-hakimipara_onebot';
+      await callClientLsRpc(
+        endpoint,
+        'exa.language_server_pb.LanguageServerService/SendUserCascadeMessage',
+        {
+          cascadeId: convId,
+          items: [{ text: buildFollowUpEnvelope(promptText, { onebotServerName: activeServerName }) }],
+        },
+        20_000,
+        fetchImpl
+      );
+      if (turnState?.aborted) {
+        await turnState.cancelClientLs?.();
+        return { conversationId: convId, model: effectiveModel, aborted: true };
+      }
+      // Antigravity 客户端收到 SendUserCascadeMessage 会自动把会话取消归档，
+      // 必须立即重新压回 archived: true，防止从第 2 轮起每轮结束都弹出 Agent finished 系统通知。
+      pendingArchivePromise = setClientConversationArchived(endpoint, convId, true, {
+        title: convTitle,
+        tags: ['qq-cat'],
+        fetchImpl,
+        log,
+      });
+    } catch (err) {
+      // 如果旧会话已被删除或不存在，自动回退新建会话
+      if (err?.status === 404 || /not[_\s-]?found|unknown|does not exist/i.test(String(err?.message || ''))) {
+        convId = '';
+        baselineCount = 0;
+        baselineTrajSteps = 0;
+        rawTrajBaselineLen = 0;
+        maxDiskStepIdx = -1;
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  // 首次会话（或旧会话失效重建）
+  if (!convId) {
+    wasCreatedFresh = true;
+    const mcpState = await ensureOnebotMcpReady(endpoint, { fetchImpl, log });
+    if (turnState?.aborted) {
+      return { conversationId: '', model: effectiveModel, aborted: true };
+    }
+    freshTitle = sessionKey ? `[QQ猫猫] ${sessionKey}` : '[QQ猫猫] 会话';
+    const firstTurnText = buildFirstTurnSystemEnvelope(workspaceDir, promptText, {
+      onebotServerName: mcpState.serverName,
+    });
+    const bootstrap = await createClientConversationWithFallback({
+      endpoint,
+      title: freshTitle,
+      requestedModel: model,
+      firstTurnText,
+      stateDir,
+      fetchImpl,
+      homeDir,
+      turnState,
+      onBindCancel: bindClientLsCancelHook,
+      log,
+    });
+    convId = bootstrap.convId;
+    endpoint = bootstrap.endpoint;
+    effectiveModel = bootstrap.effectiveModel;
+
+    if (bootstrap.aborted || turnState?.aborted) {
+      if (convId) {
+        bindClientLsCancelHook(endpoint, convId);
+        await turnState?.cancelClientLs?.();
+      }
+      return { conversationId: '', tempConversationId: convId || '', model: effectiveModel, aborted: true };
+    }
+    if (convId) {
+      bindClientLsCancelHook(endpoint, convId);
+      reportConversationIdOnce(convId);
+      registerCatClientConversation(stateDir, convId);
+    }
+
+    // 自动静默归档，不刷屏污染客户端左侧对话列表（ConversationService 不可用时自动降级 LanguageServerService）
+    pendingArchivePromise = setClientConversationArchived(endpoint, convId, true, {
+      title: freshTitle,
+      tags: ['qq-cat'],
+      fetchImpl,
+      log,
+    });
+  } else {
+    reportConversationIdOnce(convId);
+  }
+
+  onInit?.({ conversationId: convId, model: effectiveModel });
+  bindClientLsCancelHook(endpoint, convId);
+
+  // 滑动空闲看门狗 + 45 分钟绝对安全上限：
+  // 二代仿真下猫猫会在单回合内调用 qq_wait_for_messages（最长 600s）与群友连续多轮互动，
+  // 只要持续产出新步骤即自动顺延空闲计时，防止正常活跃热聊到第 10 分钟被固定墙钟误杀。
+  const baseTimeoutMs = Math.max(15_000, Number(timeoutMs) || 600_000);
+  const stepIdleTimeoutMs = baseTimeoutMs >= 300_000 ? baseTimeoutMs + 45_000 : baseTimeoutMs;
+  const absoluteMaxDeadline = Date.now() + Math.max(stepIdleTimeoutMs, 45 * 60_000);
+  let idleDeadline = Date.now() + stepIdleTimeoutMs;
+
+  let processedIdx = baselineCount;
+  let processedTrajIdx = baselineTrajSteps;
+  let usingDiskTranscript = baselineCount > 0;
+  let inFlightMinStepIdx = Math.max(rawTrajBaselineLen, maxDiskStepIdx + 1);
+  const streamedThinkingByStep = new Map();
+  const thinkingStartByStep = new Map();
+  const completedStepThinkingFlushed = new Set();
+  const effMaxThinkingMs = Number.isFinite(Number(maxThinkingMs)) && Number(maxThinkingMs) > 0
+    ? Number(maxThinkingMs)
+    : 0;
+  const effMaxThinkingChars = Number.isFinite(Number(maxThinkingChars)) && Number(maxThinkingChars) > 0
+    ? Math.round(Number(maxThinkingChars))
+    : 0;
+  let thinkingGuardReason = '';
+  let thinkingGuardMeta = null;
+  const pendingToolBatch = [];
+  let sawRunningOrNewStep = false;
+  let idlePollsAfterNewUserInput = 0;
+  let finalResponseText = '';
+  let lastSystemError = '';
+  let sawPlannerSuccess = false;
+  let totalInputTokens = 0;
+  let totalCacheReadTokens = 0;
+  let totalOutputTokens = 0;
+  let lastStepPromptTokens = 0;
+  let actualModel = effectiveModel;
+  let invokedAsyncImageSubagent = false;
+  let asyncImageWaitStartedAt = 0;
+  let waitingForAsyncImageSubagent = false;
+  let asyncImageSubagentWoke = false;
+  let sentGeneratedImageInTurn = false;
+  const effAsyncImageGraceMs = Math.min(120_000, Math.max(50, Number(asyncImageGraceMs) || 120_000));
+
+  const tripThinkingGuard = (stepIdx, chars, startedAt) => {
+    if (thinkingGuardReason) return;
+    const elapsedSec = Number((Math.max(0, Date.now() - (startedAt || Date.now())) / 1000).toFixed(1));
+    thinkingGuardReason = `单步思考超过防卡死上限（step=${stepIdx}, ${chars} 字 / ${elapsedSec}s），已自动中止思考避免卡死`;
+    thinkingGuardMeta = { stepIdx, thinkingChars: chars, thinkingSeconds: elapsedSec };
+    log(`[client-ls] 🛡️ ${thinkingGuardReason}`);
+  };
+
+  const checkThinkingDurationOnly = () => {
+    if (!effMaxThinkingMs || thinkingGuardReason) return;
+    const nowTs = Date.now();
+    for (const [stepIdx, startedAt] of thinkingStartByStep.entries()) {
+      if (completedStepThinkingFlushed.has(stepIdx)) continue;
+      if ((nowTs - startedAt) >= effMaxThinkingMs) {
+        const chars = (streamedThinkingByStep.get(stepIdx) || '').length;
+        tripThinkingGuard(stepIdx, chars, startedAt);
+        return;
+      }
+    }
+  };
+
+  const streamInFlightThinkingFromTrajectory = (trajSteps) => {
+    if (!Array.isArray(trajSteps) || trajSteps.length === 0) return;
+    for (let idx = inFlightMinStepIdx; idx < trajSteps.length; idx += 1) {
+      if (completedStepThinkingFlushed.has(idx)) continue;
+      const step = trajSteps[idx];
+      if (!step || step.type !== 'CORTEX_STEP_TYPE_PLANNER_RESPONSE') continue;
+      const liveThinking = typeof step?.plannerResponse?.thinking === 'string'
+        ? step.plannerResponse.thinking
+        : '';
+      if (!liveThinking) continue;
+      if (!thinkingStartByStep.has(idx)) {
+        thinkingStartByStep.set(idx, Date.now());
+      }
+      const prev = streamedThinkingByStep.get(idx) || '';
+      if (!prev) {
+        if (!liveThinking.trim()) continue;
+        streamedThinkingByStep.set(idx, liveThinking);
+        onThinking?.(liveThinking, idx);
+        sawRunningOrNewStep = true;
+      } else if (liveThinking.length > prev.length && liveThinking.startsWith(prev)) {
+        const delta = liveThinking.slice(prev.length);
+        streamedThinkingByStep.set(idx, liveThinking);
+        onThinking?.(delta, idx);
+        sawRunningOrNewStep = true;
+      }
+
+      // 仅对仍在思考、尚未结束的步骤做时长/字数硬熔断，防止纯思考无限续命看门狗
+      const stepStatus = String(step.status || '').toUpperCase();
+      const stillThinking = !stepStatus || stepStatus.includes('RUNNING') || stepStatus.includes('GENERATING');
+      if (stillThinking) {
+        const startedAt = thinkingStartByStep.get(idx) || Date.now();
+        if (
+          (effMaxThinkingChars > 0 && liveThinking.length >= effMaxThinkingChars)
+          || (effMaxThinkingMs > 0 && (Date.now() - startedAt) >= effMaxThinkingMs)
+        ) {
+          tripThinkingGuard(idx, liveThinking.length, startedAt);
+          return;
+        }
+      }
+    }
+  };
+
+  const processEntryList = (entries, startIdx) => {
+    let idx = startIdx;
+    while (idx < entries.length) {
+      const entry = entries[idx];
+      const stepNo = Number.isFinite(Number(entry?.step_index)) ? Number(entry.step_index) : idx;
+      idx += 1;
+      sawRunningOrNewStep = true;
+      idleDeadline = Math.min(absoluteMaxDeadline, Date.now() + stepIdleTimeoutMs);
+
+      const type = String(entry?.type || '');
+      if (type === 'PLANNER_RESPONSE') {
+        sawPlannerSuccess = true;
+        lastSystemError = '';
+        if (entry.model) actualModel = String(entry.model);
+        const fullThinking = typeof entry.thinking === 'string' ? entry.thinking : '';
+        const prevStreamed = streamedThinkingByStep.get(stepNo) || '';
+        if (prevStreamed) {
+          if (fullThinking.length > prevStreamed.length && fullThinking.startsWith(prevStreamed)) {
+            onThinking?.(fullThinking.slice(prevStreamed.length), stepNo);
+          }
+        } else if (fullThinking.trim()) {
+          onThinking?.(fullThinking, stepNo);
+        }
+        if (fullThinking) streamedThinkingByStep.set(stepNo, fullThinking);
+        completedStepThinkingFlushed.add(stepNo);
+        const toolCalls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
+        for (let i = 0; i < toolCalls.length; i += 1) {
+          const tc = toolCalls[i];
+          if (!tc || typeof tc !== 'object') continue;
+          const syntheticStep = stepNo * 100 + i + 1;
+          const rawName = String(tc.name || '');
+          const argsObj = tc.args && typeof tc.args === 'object' ? tc.args : {};
+          if (rawName === 'invoke_subagent' && String(argsObj.TypeName || argsObj.typeName || argsObj.type_name || '').trim() === 'image-generator') {
+            invokedAsyncImageSubagent = true;
+            if (!asyncImageWaitStartedAt) asyncImageWaitStartedAt = Date.now();
+          }
+          const innerToolName = rawName === 'call_mcp_tool'
+            ? String(argsObj.ToolName || argsObj.toolName || argsObj.tool_name || '').trim()
+            : rawName;
+          if (/qq_(?:send_generated_image|codex_generate_image)$/i.test(innerToolName)) {
+            sentGeneratedImageInTurn = true;
+          }
+          onToolCall?.(syntheticStep, rawName, { name: rawName, parameters: argsObj });
+          pendingToolBatch.push({ syntheticStep, rawName });
+        }
+
+        const inTok = Number(entry.input_tokens) || 0;
+        const cacheTok = Number(entry.cache_read_tokens) || 0;
+        const outTok = Number(entry.output_tokens) || 0;
+        totalInputTokens += inTok;
+        totalCacheReadTokens += cacheTok;
+        totalOutputTokens += outTok;
+        if (inTok + cacheTok > 0) {
+          lastStepPromptTokens = inTok + cacheTok;
+        }
+
+        const textContent = typeof entry.content === 'string' ? entry.content : '';
+        if (textContent) {
+          finalResponseText = textContent;
+        }
+        if (textContent || inTok || cacheTok || outTok) {
+          onAssistantStep?.({
+            stepIndex: stepNo,
+            text: textContent,
+            model: actualModel,
+            usage: (inTok || cacheTok || outTok)
+              ? {
+                  input_tokens: inTok,
+                  cache_read_tokens: cacheTok,
+                  output_tokens: outTok,
+                  total_tokens: inTok + cacheTok + outTok,
+                }
+              : undefined,
+          });
+        }
+      } else if (type === 'GENERIC') {
+        const outputText = typeof entry?.content === 'string' ? entry.content : '';
+        const isError = String(entry?.status || '').toUpperCase() === 'ERROR'
+          || /Encountered error|permission_denied|blocked by hook|not found|无法执行/i.test(outputText);
+        if (pendingToolBatch.length > 0) {
+          const item = pendingToolBatch.shift();
+          if (isError && item.rawName === 'call_mcp_tool' && !mcpRefreshTriggeredInTurn && shouldRefreshMcpOnToolError(outputText)) {
+            mcpRefreshTriggeredInTurn = true;
+            log(`[client-ls] 本轮 call_mcp_tool 触发 MCP 连接/服务异常（${outputText.slice(0, 120)}），已自动触发客户端 MCP 刷新自愈…`);
+            void ensureOnebotMcpReady(endpoint, { fetchImpl, log, forceRefresh: true }).catch(() => {});
+          }
+          onToolResult?.(item.syntheticStep, item.rawName, {
+            output: outputText,
+            error: isError ? outputText.slice(0, 300) : undefined,
+          }, isError);
+        }
+      } else if (type === 'ERROR_MESSAGE') {
+        const errMsg = formatCascadeErrorMessage(entry?.error || entry?.content || entry);
+        if (errMsg) {
+          lastSystemError = errMsg;
+        }
+      }
+    }
+    return idx;
+  };
+
+  const consumeAvailableSteps = (fallbackTrajSteps = null) => {
+    const diskEntries = readTranscriptEntries(convId, homeDir);
+    if (diskEntries.length > 0 || usingDiskTranscript) {
+      usingDiskTranscript = true;
+      processedIdx = processEntryList(diskEntries, processedIdx);
+      return processedIdx > baselineCount;
+    }
+    if (Array.isArray(fallbackTrajSteps) && fallbackTrajSteps.length > 0) {
+      const converted = convertTrajectoryStepsToEntries(fallbackTrajSteps);
+      processedTrajIdx = processEntryList(converted, processedTrajIdx);
+      return processedTrajIdx > baselineTrajSteps;
+    }
+    return false;
+  };
+
+  let retriedDefaultModel = false;
+  let mcpRefreshTriggeredInTurn = false;
+
+  const runPollLoop = async () => {
+    while (!turnState?.aborted) {
+      if (Date.now() > idleDeadline || Date.now() > absoluteMaxDeadline) {
+        if (turnState?.cancelClientLs) await turnState.cancelClientLs();
+        const timeoutErr = new Error(`客户端会话回合无响应超时 (${Math.ceil(baseTimeoutMs / 1000)}s)`);
+        timeoutErr.timedOut = true;
+        throw timeoutErr;
+      }
+
+      consumeAvailableSteps();
+
+      let runState = '';
+      let latestTrajSteps = null;
+      let waitingApproval = false;
+      let convArchivedNow = null;
+      try {
+        const st = await callClientLsRpc(
+          endpoint,
+          'product.v1.ConversationService/GetConversation',
+          { conversationId: convId },
+          6000,
+          fetchImpl
+        );
+        runState = String(st?.state?.runState || st?.conversation?.state?.runState || '');
+        const rawArchived = st?.conversation?.annotations?.archived ?? st?.annotations?.archived;
+        if (typeof rawArchived === 'boolean') convArchivedNow = rawArchived;
+      } catch {
+        // ConversationService 不可用或瞬态超时时，自动回退底层 GetCascadeTrajectory
+      }
+
+      const nowTs = Date.now();
+      const trajProbeInterval = (runState === 'RUN_STATE_RUNNING' || !sawRunningOrNewStep)
+        ? Math.min(Math.max(150, Number(liveThinkingProbeIntervalMs) || 550), approvalCheckIntervalMs)
+        : approvalCheckIntervalMs;
+      const shouldProbeTraj = !runState || !usingDiskTranscript || (nowTs - lastApprovalProbeAt >= trajProbeInterval);
+      if (shouldProbeTraj) {
+        lastApprovalProbeAt = nowTs;
+        try {
+          const trajRes = await callClientLsRpc(
+            endpoint,
+            'exa.language_server_pb.LanguageServerService/GetCascadeTrajectory',
+            { cascadeId: convId },
+            6000,
+            fetchImpl
+          );
+          latestTrajSteps = trajRes?.trajectory?.steps || null;
+          if (detectCascadeWaitingApproval(trajRes)) {
+            waitingApproval = true;
+            runState = 'RUN_STATE_RUNNING';
+            if (!unarchivedForApproval) {
+              unarchivedForApproval = true;
+              if (pendingArchivePromise) {
+                await pendingArchivePromise.catch(() => null);
+              }
+              log(`[client-ls] 会话 ${convId} (${convTitle}) 正在等待客户端 MCP 权限审批，已自动取消归档并浮现至左侧栏；点击 Allow 放行（或在设置 → Permissions → MCP 添加 agy-hakimipara_onebot/* Allow 规则）后会自动重新隐藏`);
+              await setClientConversationArchived(endpoint, convId, false, {
+                title: `[需授权] ${convTitle}`,
+                tags: ['qq-cat', 'needs-approval'],
+                fetchImpl,
+                log,
+              });
+            }
+          } else if (!runState) {
+            runState = mapCascadeRunStatus(trajRes?.status || trajRes?.trajectory?.status);
+          }
+        } catch {}
+      }
+
+      if (latestTrajSteps) {
+        streamInFlightThinkingFromTrajectory(latestTrajSteps);
+        consumeAvailableSteps(latestTrajSteps);
+      }
+      if (!thinkingGuardReason && runState === 'RUN_STATE_RUNNING') {
+        checkThinkingDurationOnly();
+      }
+      if (thinkingGuardReason) {
+        if (turnState?.cancelClientLs) await turnState.cancelClientLs();
+        const guardErr = new Error(thinkingGuardReason);
+        guardErr.thinkingGuardTripped = true;
+        guardErr.thinkingChars = thinkingGuardMeta?.thinkingChars || 0;
+        guardErr.thinkingSeconds = thinkingGuardMeta?.thinkingSeconds || 0;
+        throw guardErr;
+      }
+
+      if (runState === 'RUN_STATE_RUNNING' || waitingApproval) {
+        sawRunningOrNewStep = true;
+        idlePollsAfterNewUserInput = 0;
+        if (waitingForAsyncImageSubagent) {
+          waitingForAsyncImageSubagent = false;
+          asyncImageSubagentWoke = true;
+          idleDeadline = Math.min(absoluteMaxDeadline, Date.now() + stepIdleTimeoutMs);
+        }
+        if (!waitingApproval && !unarchivedForApproval) {
+          if (!wasCreatedFresh && !followUpRunningReArchived) {
+            followUpRunningReArchived = true;
+            pendingArchivePromise = setClientConversationArchived(endpoint, convId, true, {
+              title: freshTitle || convTitle,
+              tags: ['qq-cat'],
+              fetchImpl,
+              log,
+            });
+          } else if (convArchivedNow === false && midTurnReArchiveCount < 3 && (Date.now() - lastMidTurnReArchiveAt >= 1500)) {
+            midTurnReArchiveCount += 1;
+            lastMidTurnReArchiveAt = Date.now();
+            pendingArchivePromise = setClientConversationArchived(endpoint, convId, true, {
+              title: freshTitle || convTitle,
+              tags: ['qq-cat'],
+              fetchImpl,
+              log,
+            });
+          }
+        }
+      } else if (runState === 'RUN_STATE_IDLE') {
+        if (sawRunningOrNewStep) {
+          // 再读一次落盘末尾，确保最后一个 PLANNER_RESPONSE 完整写入
+          await sleep(80);
+          consumeAvailableSteps(latestTrajSteps);
+          if (invokedAsyncImageSubagent && !sentGeneratedImageInTurn && !asyncImageSubagentWoke) {
+            const waitedMs = Date.now() - (asyncImageWaitStartedAt || Date.now());
+            if (waitedMs < effAsyncImageGraceMs) {
+              if (!waitingForAsyncImageSubagent) {
+                waitingForAsyncImageSubagent = true;
+                log('[client-ls] 本轮已派发异步 image-generator 子代理且尚未发图，保持监听等待成图回调并继续发送…');
+                idleDeadline = Math.min(
+                  absoluteMaxDeadline,
+                  Math.max(idleDeadline, (asyncImageWaitStartedAt || Date.now()) + effAsyncImageGraceMs),
+                );
+              }
+              await sleep(pollIntervalMs);
+              continue;
+            }
+          }
+          break;
+        }
+        idlePollsAfterNewUserInput += 1;
+        const progressed = consumeAvailableSteps(latestTrajSteps);
+        if (progressed || idlePollsAfterNewUserInput >= 6) {
+          break;
+        }
+      }
+
+      await sleep(pollIntervalMs);
+    }
+
+    // 关键兜底：构造执行器早期失败（如 plan model not specified / unknown model key）只写入内存 Trajectory 而不落盘 transcript_full.jsonl！
+    if (!turnState?.aborted && !sawPlannerSuccess && !lastSystemError) {
+      try {
+        const checkTraj = await callClientLsRpc(
+          endpoint,
+          'exa.language_server_pb.LanguageServerService/GetCascadeTrajectory',
+          { cascadeId: convId },
+          5000,
+          fetchImpl
+        );
+        const allSteps = Array.isArray(checkTraj?.trajectory?.steps) ? checkTraj.trajectory.steps : [];
+        let scanFrom = rawTrajBaselineLen;
+        if (scanFrom === 0 && baselineCount > 0 && allSteps.length > 0) {
+          const lastUserIdx = allSteps.findLastIndex((s) => s?.type === 'CORTEX_STEP_TYPE_USER_INPUT');
+          scanFrom = lastUserIdx >= 0 ? lastUserIdx + 1 : Math.min(allSteps.length, Math.max(0, maxDiskStepIdx));
+        }
+        const newSteps = allSteps.slice(scanFrom);
+        for (const s of newSteps) {
+          if (s?.type === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') {
+            const detail = formatCascadeErrorMessage(s.errorMessage?.error || s.errorMessage || s.error || {});
+            if (detail) lastSystemError = detail;
+          }
+        }
+        rawTrajBaselineLen = allSteps.length;
+      } catch {}
+    }
+  };
+
+  await runPollLoop();
+
+  // 自愈重试：若旧 StartCascade 会话未设模型或命中服务端失效 MODEL_PLACEHOLDER_* 键，自动改用服务端 defaultOverrideModelConfig 保底重发一次
+  if (
+    !turnState?.aborted
+    && !sawPlannerSuccess
+    && !retriedDefaultModel
+    && /plan model not specified|unknown model key/i.test(lastSystemError)
+  ) {
+    retriedDefaultModel = true;
+    const defaultCfg = await buildCascadeConfigForModel(endpoint, model, { preferDefault: true, fetchImpl });
+    if (turnState?.aborted) {
+      await turnState.cancelClientLs?.();
+      return { conversationId: convId, model: effectiveModel, aborted: true };
+    }
+    if (defaultCfg?.cascadeConfig) {
+      log(`[client-ls] 检测到模型执行器错误 (${lastSystemError})，自动切换客户端默认保底模型重试…`);
+      lastSystemError = '';
+      sawRunningOrNewStep = false;
+      idlePollsAfterNewUserInput = 0;
+      baselineCount = readTranscriptEntries(convId, homeDir).length;
+      processedIdx = baselineCount;
+      inFlightMinStepIdx = Math.max(rawTrajBaselineLen, baselineCount);
+      try {
+        const retryTraj = await callClientLsRpc(
+          endpoint,
+          'exa.language_server_pb.LanguageServerService/GetCascadeTrajectory',
+          { cascadeId: convId },
+          4000,
+          fetchImpl
+        );
+        const retrySteps = retryTraj?.trajectory?.steps;
+        if (Array.isArray(retrySteps)) {
+          rawTrajBaselineLen = retrySteps.length;
+          baselineTrajSteps = convertTrajectoryStepsToEntries(retrySteps).length;
+          processedTrajIdx = baselineTrajSteps;
+          inFlightMinStepIdx = Math.max(inFlightMinStepIdx, rawTrajBaselineLen);
+        }
+      } catch {}
+      const retryServerName = cachedOnebotMcp.address === endpoint.address && cachedOnebotMcp.serverName
+        ? cachedOnebotMcp.serverName
+        : 'agy-hakimipara_onebot';
+      const retryText = wasCreatedFresh
+        ? buildFirstTurnSystemEnvelope(workspaceDir, promptText, { onebotServerName: retryServerName })
+        : buildFollowUpEnvelope(promptText, { onebotServerName: retryServerName });
+      if (turnState?.aborted) {
+        await turnState.cancelClientLs?.();
+        return { conversationId: convId, model: effectiveModel, aborted: true };
+      }
+      await callClientLsRpc(
+        endpoint,
+        'exa.language_server_pb.LanguageServerService/SendUserCascadeMessage',
+        {
+          cascadeId: convId,
+          items: [{ text: retryText }],
+          cascadeConfig: defaultCfg.cascadeConfig,
+        },
+        20_000,
+        fetchImpl
+      );
+      pendingArchivePromise = setClientConversationArchived(endpoint, convId, true, {
+        title: freshTitle || convTitle,
+        tags: ['qq-cat'],
+        fetchImpl,
+        log,
+      });
+      await runPollLoop();
+    }
+  }
+
+  // 把未配对完的挂起工具调用收尾，避免 live 视图残留卡住状态；若回合被取消或错误中断，绝不伪造成功回执
+  const incompleteAsError = Boolean(turnState?.aborted || (!sawPlannerSuccess && lastSystemError));
+  while (pendingToolBatch.length > 0) {
+    const item = pendingToolBatch.shift();
+    onToolResult?.(
+      item.syntheticStep,
+      item.rawName,
+      { output: incompleteAsError ? JSON.stringify({ ok: false, error: lastSystemError || 'turn aborted' }) : '{"ok":true}' },
+      incompleteAsError
+    );
+  }
+
+  // 若开局异步静默归档因 StartCascade 刚创建尚未持久化而失败，或回合途中曾因等授权临时浮现，结束后统一归档隐藏
+  if (convId && (unarchivedForApproval || pendingArchivePromise)) {
+    const firstArchRes = pendingArchivePromise ? await pendingArchivePromise.catch(() => null) : null;
+    if (unarchivedForApproval || !firstArchRes?.ok) {
+      await setClientConversationArchived(endpoint, convId, true, {
+        title: freshTitle || convTitle,
+        tags: ['qq-cat'],
+        fetchImpl,
+        log,
+      });
+    }
+  }
+
+  if (!turnState?.aborted && !sawPlannerSuccess && lastSystemError) {
+    throw new Error(lastSystemError);
+  }
+
+  return {
+    conversationId: convId,
+    model: actualModel,
+    response: finalResponseText,
+    lastStepPromptTokens,
+    usage: (totalInputTokens || totalCacheReadTokens || totalOutputTokens)
+      ? {
+          input_tokens: totalInputTokens,
+          cache_read_tokens: totalCacheReadTokens,
+          output_tokens: totalOutputTokens,
+          total_tokens: totalInputTokens + totalCacheReadTokens + totalOutputTokens,
+        }
+      : undefined,
+  };
+}
+
+/**
+ * 极轻量探测客户端已有会话当前最后一步的真实上下文体积（input_tokens + cache_read_tokens）。
+ * 仅读取 transcript.jsonl 尾部最多 24KB，耗时 < 0.5ms，用于启动恢复与控制台实时展示。
+ */
+export function probeTranscriptLastPromptTokens(conversationId, homeDir = os.homedir()) {
+  const cid = String(conversationId || '').trim();
+  if (!cid || /[/\\]/.test(cid)) return 0;
+  for (const prod of DAEMON_PRODUCT_DIRS) {
+    const fp = path.join(homeDir, '.gemini', prod, 'brain', cid, '.system_generated', 'logs', 'transcript.jsonl');
+    try {
+      if (!fs.existsSync(fp)) continue;
+      const st = fs.statSync(fp);
+      if (!st.isFile() || st.size === 0) continue;
+      const readLen = Math.min(st.size, 24 * 1024);
+      const startPos = Math.max(0, st.size - readLen);
+      const fd = fs.openSync(fp, 'r');
+      let chunk = '';
+      try {
+        const buf = Buffer.alloc(readLen);
+        const bytesRead = fs.readSync(fd, buf, 0, readLen, startPos);
+        chunk = buf.subarray(0, bytesRead).toString('utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+      const lines = chunk.split(/\r?\n/);
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const line = lines[i].trim();
+        if (!line.startsWith('{') || !line.includes('"PLANNER_RESPONSE"')) continue;
+        try {
+          const obj = JSON.parse(line);
+          if (obj?.type === 'PLANNER_RESPONSE') {
+            const total = (Number(obj.input_tokens) || 0) + (Number(obj.cache_read_tokens) || 0);
+            if (total > 0) return total;
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+  return 0;
+}
+
+/**
+ * 在指定 Language Server 端点上设置客户端会话的归档/取消归档状态（双协议降级）：
+ * 1. `product.v1.ConversationService/UpdateConversation`（标准 Hub 会话）；
+ * 2. `exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations`（经典 IDE / StartCascade 兜底通道）。
+ */
+export async function setClientConversationArchived(
+  endpoint,
+  conversationId,
+  archived = true,
+  { title = '', tags = ['qq-cat'], fetchImpl = fetch, log = () => {} } = {},
+) {
+  const cid = String(conversationId || '').trim();
+  if (!cid || !endpoint) return { ok: false, method: 'none', error: 'missing endpoint or conversationId' };
+
+  const annotations = {
+    archived: Boolean(archived),
+    ...(title ? { title } : {}),
+    tags: Array.isArray(tags) && tags.length > 0 ? tags : ['qq-cat'],
+  };
+  let lastErr = '';
+
+  try {
+    const updRes = await callClientLsRpc(
+      endpoint,
+      'product.v1.ConversationService/UpdateConversation',
+      { conversationId: cid, annotations },
+      6000,
+      fetchImpl,
+    );
+    if (updRes && typeof updRes === 'object' && Object.keys(updRes).length > 0) {
+      return { ok: true, method: 'ConversationService/UpdateConversation' };
+    }
+    lastErr = 'UpdateConversation returned empty response';
+  } catch (err) {
+    lastErr = String(err?.message || err || '').slice(0, 160);
+  }
+
+  try {
+    await callClientLsRpc(
+      endpoint,
+      'exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations',
+      { cascadeId: cid, annotations, mergeAnnotations: true },
+      6000,
+      fetchImpl,
+    );
+    return { ok: true, method: 'LanguageServerService/UpdateConversationAnnotations' };
+  } catch (err) {
+    lastErr = String(err?.message || err || '').slice(0, 160);
+  }
+
+  log(`[client-ls] 更新会话归档态 (${cid}, archived=${Boolean(archived)}) 失败: ${lastErr || 'unknown error'}`);
+  return { ok: false, method: 'none', error: lastErr || 'unknown error' };
+}
+
+/**
+ * 在指定 Language Server 端点上静默归档或清理客户端会话（三级降级）：
+ * 1. `product.v1.ConversationService/UpdateConversation`（标准 Hub 会话）；
+ * 2. `exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations`（经典 IDE / StartCascade 兜底通道）；
+ * 3. `exa.language_server_pb.LanguageServerService/DeleteCascadeTrajectory`（仅 `allowDeleteFallback=true` 时对已退役旧会话兜底删除）。
+ */
+export async function archiveClientConversationOnEndpoint(
+  endpoint,
+  conversationId,
+  { title = '', tags = ['qq-cat'], allowDeleteFallback = false, fetchImpl = fetch, log = () => {} } = {},
+) {
+  const cid = String(conversationId || '').trim();
+  if (!cid || !endpoint) return { ok: false, method: 'none', error: 'missing endpoint or conversationId' };
+
+  const first = await setClientConversationArchived(endpoint, cid, true, { title, tags, fetchImpl, log });
+  if (first.ok) return first;
+
+  let lastErr = first.error || '';
+  if (allowDeleteFallback) {
+    try {
+      await callClientLsRpc(
+        endpoint,
+        'exa.language_server_pb.LanguageServerService/DeleteCascadeTrajectory',
+        { cascadeId: cid },
+        6000,
+        fetchImpl,
+      );
+      return { ok: true, method: 'LanguageServerService/DeleteCascadeTrajectory' };
+    } catch (err) {
+      lastErr = String(err?.message || err || '').slice(0, 160);
+    }
+  }
+
+  log(`[client-ls] 静默归档会话失败 (${cid}): ${lastErr || 'unknown error'}`);
+  return { ok: false, method: 'none', error: lastErr || 'unknown error' };
+}
+
+/**
+ * 异步静默归档已因上下文定量换新而退役的客户端旧会话（支持经典版 StartCascade 通道降级与兜底清理）。
+ */
+export async function archiveClientConversationQuietly(
+  conversationId,
+  { fetchImpl = fetch, homeDir = os.homedir(), allowDeleteFallback = true, tags = ['qq-cat', 'rotated'], log = () => {} } = {},
+) {
+  const cid = String(conversationId || '').trim();
+  if (!cid) return false;
+  try {
+    const ep = await discoverClientLanguageServer({ force: false, fetchImpl, homeDir });
+    if (!ep) return false;
+    const res = await archiveClientConversationOnEndpoint(ep, cid, {
+      tags,
+      allowDeleteFallback,
+      fetchImpl,
+      log,
+    });
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 判断一次 call_mcp_tool 的报错是否属于真正的 MCP 服务缺失或连接/传输故障，
+ * 避免工具正常的业务规则拒绝（如 qq_mark_read 沉睡前观察窗口拒绝、钩子拦截、未开启工具等）误触发客户端全量刷新 MCP。
+ */
+export function shouldRefreshMcpOnToolError(outputText = '') {
+  const txt = String(outputText || '').trim();
+  if (!txt) return false;
+  if (/blocked by hook|permission_denied|标记已读失败|不能通过\s*qq_mark_read|agent token 无效|工具未启用|不在当前模式允许范围|参数错误|不能为空|过于频繁|已达.*上限/i.test(txt)) {
+    return false;
+  }
+  return /(?:mcp\s+)?server\b.*not found|unknown\s+(?:mcp\s+)?server|tool\b.*not found|unknown\s+tool|client\s+closed|connection\s+closed|transport\s+closed|not\s+connected|not\s+initialized|failed\s+to\s+(?:connect|start|initialize)|econnrefused|econnreset|socket\s+hang\s+up|broken\s+pipe|\beof\b|spawn\b.*\benoent\b/i.test(txt);
+}

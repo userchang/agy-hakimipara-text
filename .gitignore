@@ -1,0 +1,35 @@
+# 运行时配置与状态（含令牌、QQ号、会话记录，绝不入库）
+config.json
+state/
+audio/
+logs/
+*.log
+
+# 依赖与构建缓存
+node_modules/
+.npm-cache/
+.cache/
+dist/
+build/
+coverage/
+
+# 本地隐私扫描自定义规则与备份
+scripts/privacy-rules.json
+*.bak
+*.bak-*
+roles/*.md.bak*
+assets/stickers/user-custom/
+
+# 私人/自定义人格角色卡绝不入库（仅放行内置公开模板）
+roles/*.md
+!roles/README.md
+!roles/傲娇助手.md
+!roles/宝宝.md
+!roles/小猫.md
+!roles/星空猫娘.md
+!roles/正常群友.md
+!roles/贴吧老哥.md
+
+# 系统杂项
+.DS_Store
+Thumbs.db

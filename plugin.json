@@ -1,0 +1,15 @@
+{
+  "name": "agy-hakimipara",
+  "displayName": "AGY哈基米控制台",
+  "version": "3.1.6",
+  "author": "Bilibili 陆嘉静",
+  "description": "AGY哈基米控制台 · HAKIMI☆PARA（作者：Bilibili 陆嘉静）：在 Google Antigravity 客户端免装 CLI 一键接入 NapCat / OpenQQ / SnowLuma / LLOneBot / Lagrange 等标准 OneBot v11 机器人，支持看图、斗图、Codex/AI 生图与群聊仿真互动。",
+  "logo": "assets/author-avatar.jpg",
+  "homepage": "https://github.com/LeisureLake/agy-hakimipara",
+  "repository": "https://github.com/LeisureLake/agy-hakimipara",
+  "suggestedPrompts": [
+    "打开 AGY哈基米控制台，配置我的 OneBot 机器人",
+    "查看哈基米的在线状态与群聊白名单",
+    "帮我介绍一下怎么把 NapCat 或 SnowLuma 接入 AGY哈基米控制台"
+  ]
+}

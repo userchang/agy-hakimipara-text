@@ -1,0 +1,411 @@
+{
+  "backend": "agy-cli",
+  "agy": {
+    "backendMode": "auto",
+    "binaryPath": "",
+    "workspaceDir": "cat-workspace",
+    "model": "gemini-4-hydrogen-low",
+    "effort": "low",
+    "turnTimeoutMs": 600000,
+    "maxConcurrentTurns": 2,
+    "contextGuard": {
+      "enabled": true,
+      "maxContextTokens": 65000,
+      "maxTurnsPerConv": 15,
+      "idleResetMinutes": 55,
+      "idleMinTokens": 25000,
+      "carryoverMessages": 14
+    }
+  },
+  "onebot": {
+    "preset": "napcat-reverse",
+    "mode": "ws-reverse",
+    "wsUrl": "ws://127.0.0.1:3001",
+    "httpUrl": "",
+    "reversePath": "/onebot/v11/ws",
+    "accessToken": "",
+    "tokenInQuery": false,
+    "silenceWarnMs": 600000,
+    "launcher": {
+      "enabled": false,
+      "executablePath": "",
+      "args": "",
+      "cwd": "",
+      "autoRestart": true
+    }
+  },
+  "role": {
+    "maxInjectChars": 8000,
+    "injectEveryNWakes": 12,
+    "injectDedupeWindowMs": 8000
+  },
+  "ownerQQ": null,
+  "sessionCwd": "",
+  "agentPreset": "qq-chat-v2",
+  "workspaceTitle": "QQ 猫猫",
+  "proactiveGroupIds": [],
+  "allow": {
+    "private": [],
+    "groups": []
+  },
+  "deny": {
+    "private": [],
+    "groups": []
+  },
+  "ignore": {
+    "sendQQ": []
+  },
+  "allowAllWhenEmpty": false,
+  "ackMessage": "",
+  "sendDelayMs": 300,
+  "questionTimeoutMs": 300000,
+  "consolePort": 3120,
+  "consoleToken": "",
+  "pricing": null,
+  "security": {
+    "interceptNotify": true
+  },
+  "slang": {
+    "enabled": false,
+    "extractMinMessages": 30,
+    "extractCooldownMs": 1800000,
+    "inferenceThresholds": [
+      3,
+      6,
+      12
+    ],
+    "injectMax": 8,
+    "learnerPreset": "qq-chat",
+    "workspaceTitle": "QQ 黑话学习",
+    "autoResearch": false
+  },
+  "social": {
+    "enabled": true,
+    "maxReplyChars": 500,
+    "mustReplyKeywords": [
+      "小猫",
+      "猫猫",
+      "咪",
+      "哈基米",
+      "gemini",
+      "在吗"
+    ],
+    "contextWindow": 20,
+    "triggerProbability": 0.1,
+    "activeCheckMinMs": 8000,
+    "activeCheckMaxMs": 30000,
+    "idleWindowMs": 360000,
+    "idleRetryProbability": 0.3,
+    "proactiveEnabled": false,
+    "proactiveIdleThresholdMs": 1800000,
+    "proactiveCheckMinMs": 2700000,
+    "proactiveCheckMaxMs": 5400000,
+    "proactiveProbability": 0.2,
+    "activeReplyDelayMinMs": 1000,
+    "activeReplyDelayMaxMs": 5000,
+    "activeDurationEnabled": true,
+    "activeDurationMinMs": 1200000,
+    "activeDurationMaxMs": 3000000,
+    "skipProbability": 0.05,
+    "surrenderProbability": 0,
+    "idleRetryWaitMs": 120000,
+    "burstEnabled": true,
+    "burstIntervalMinMs": 1000,
+    "burstIntervalMaxMs": 3000,
+    "longGapProbability": 0.2,
+    "longGapMinMs": 5000,
+    "longGapMaxMs": 10000
+  },
+  "socialV2": {
+    "enabled": true,
+    "autoReplyCheckMs": 30000,
+    "agentPreset": "qq-chat-v2",
+    "provideRecommendations": true,
+    "privacy": {
+      "exposeUserId": false
+    },
+    "tools": {
+      "getPrompt": true,
+      "getUnread": true,
+      "getRecent": true,
+      "socialState": true,
+      "sendGroup": true,
+      "sendPrivate": true,
+      "reply": true,
+      "sendBurst": true,
+      "sendMessage": true,
+      "waitMessages": true,
+      "feedback": true,
+      "getMyRecent": true,
+      "getMessageDetail": true,
+      "getActiveMembers": true,
+      "setWakeConfig": true,
+      "markRead": true,
+      "memory": true,
+      "slangQuery": true,
+      "slangSubmit": true,
+      "getImages": true,
+      "getForwardMsg": true,
+      "sendPoke": true,
+      "listStickers": true,
+      "getStickerImage": true,
+      "sendSticker": true,
+      "setStickerRemark": false,
+      "stickerNote": true,
+      "collectSticker": true,
+      "getSelfImage": true,
+      "sendVoice": false
+    },
+    "wake": {
+      "defaultMode": "diving",
+      "preSleepWaitEnabled": false,
+      "preSleepWaitMs": 300000,
+      "staleChatMinutes": 10,
+      "staleSilentMinutes": 120,
+      "recommendedDefaultInfinite": true,
+      "sleepMinMs": 60000,
+      "sleepMaxMs": 0,
+      "recommendedSleepMinMs": 300000,
+      "recommendedSleepMaxMs": 7200000,
+      "recommendedProbability": 0.05,
+      "recommendedKeywords": [
+        "小猫",
+        "猫猫",
+        "咪",
+        "哈基米",
+        "Gemini",
+        "gemini"
+      ],
+      "recommendedAtMention": true,
+      "recommendedNameMention": true,
+      "recommendedQuestion": false,
+      "recommendedPoke": true,
+      "recommendedHint": "推荐一步省流收尾：发言时在 qq_send_message 中直接传入 throughSeq（及可选 stickerId）一步完成回复与已读收尾；不发言则直接调用 qq_mark_read(throughSeq) 结束回合。潜水建议设 infinite: true，普通消息概率 0.05，保留 @/名字/关键词/拍一拍唤醒。",
+      "batchWindowMs": 2800,
+      "directBatchWindowMs": 500,
+      "messageMergeEnabled": true,
+      "messageMergeWaitMs": 2000,
+      "privateMessageMergeWaitMs": 600,
+      "messageMergeMaxWaitMs": 10000,
+      "maxWakePerMinute": 1,
+      "maxWakePerHour": 12,
+      "lockAgentWakeOverride": true,
+      "noActionLimit": 3,
+      "maxWakeConfigReminders": 1
+    },
+    "send": {
+      "burstEnabled": true,
+      "burstMaxMessages": 8,
+      "burstIntervalMinMs": 350,
+      "burstIntervalMaxMs": 750,
+      "longGapProbability": 0,
+      "longGapMinMs": 5000,
+      "longGapMaxMs": 10000,
+      "maxSendPerMinute": 20,
+      "maxSendPerHour": 150,
+      "maxMessageChars": 500,
+      "maxGapMs": 10000,
+      "gapBaseMs": 350,
+      "gapPerCharMs": 12,
+      "stickerGapMs": 240,
+      "fastReturnAfterFirst": true,
+      "recommendedHint": "单条消息不要用空格断句，中文短句用逗号/顿号或直接连写；分条时每条都要读起来完整，不要把同一句话拆到两条里；普通闲聊建议一次 1~2 条，轻快自然不拖沓；不要连续刷屏。"
+    },
+    "wait": {
+      "defaultMs": 30000,
+      "minMs": 5000,
+      "maxMs": 600000,
+      "defaultQuietMs": 8000,
+      "minQuietAfterNewMs": 10000
+    },
+    "sticker": {
+      "enabled": true,
+      "syncTtlMs": 60000,
+      "maxListCount": 250,
+      "includeInPrompt": true,
+      "promptMaxStickers": 8,
+      "sendProbability": 1,
+      "collect": {
+        "enabled": true,
+        "maxPerMinute": 2,
+        "maxPerHour": 10,
+        "maxRemarkChars": 20
+      }
+    },
+    "voice": {
+      "enabled": false,
+      "dir": "audio",
+      "maxSeconds": 300,
+      "maxBytes": 20971520,
+      "maxPerMinute": 2,
+      "maxPerHour": 10,
+      "allowAbsolutePath": false,
+      "defaultVolume": 1,
+      "loudness": "normal",
+      "ffmpegPath": "",
+      "autoReadback": true
+    },
+    "proactive": {
+      "enabled": false,
+      "checkIntervalMinMs": 1800000,
+      "checkIntervalMaxMs": 5400000,
+      "idleThresholdMs": 900000,
+      "probability": 0.2
+    },
+    "repeatChain": {
+      "enabled": true,
+      "threshold": 3,
+      "minDistinctUsers": 2,
+      "cooldownMs": 180000,
+      "maxChars": 40
+    },
+    "longForward": {
+      "enabled": true,
+      "minChars": 280,
+      "minLines": 8,
+      "chunkMaxChars": 450
+    },
+    "silenceJudge": {
+      "mode": "shadow",
+      "threshold": 0.45
+    },
+    "memoryV2": {
+      "enabled": true,
+      "sleepHour": 3,
+      "sleepMinute": 30,
+      "injectMaxChars": 420
+    },
+    "affection": {
+      "enabled": true,
+      "llmEvalEnabled": true,
+      "autoBackgroundEval": false,
+      "injectPromptStyle": true,
+      "passiveWarmupCap": 24,
+      "maxStepGain": 6,
+      "maxStepDrop": 8,
+      "highDamperThreshold": 40,
+      "highDamperMultiplier": 0.5,
+      "negativeSpiralLimit": 2,
+      "negativeSpiralDecay": 0.5,
+      "dailyMaxDrop": 12
+    },
+    "feedback": {
+      "maxLength": 500,
+      "notifyOwnerOnError": false
+    },
+    "context": {
+      "recentLimit": 100,
+      "unreadLimit": 30,
+      "contextWindow": 20,
+      "inlineWakeMessages": true,
+      "wakeMessageLimit": 12,
+      "wakeRecentLimit": 4,
+      "wakeMaxChars": 6000,
+      "privateReadGroupMemory": true,
+      "privateReadGroupMaxGroups": 3,
+      "privateReadGroupMaxMessages": 4,
+      "privateReadGroupMaxChars": 900
+    },
+    "initialPromptMaxChars": 2000,
+    "media": {
+      "maxBytes": 8388608,
+      "maxPixels": 64000000,
+      "maxCount": 5,
+      "normalize": true,
+      "maxModelBytes": 1048576,
+      "maxLongEdge": 1280,
+      "gifFrames": 6,
+      "gifTile": 240,
+      "normalizeTimeoutMs": 25000
+    }
+  },
+  "webSearch": {
+    "provider": "bing",
+    "apiKey": "",
+    "apiKeyEnv": "",
+    "baseURL": "",
+    "model": "",
+    "maxUses": 5,
+    "maxTokens": 4096,
+    "maxResults": 8,
+    "timeoutMs": 35000
+  },
+  "bilibili": {
+    "enabled": false,
+    "ownerMid": "",
+    "ownerName": "主人",
+    "allowMids": [],
+    "listenDm": true,
+    "listenMentions": false,
+    "pollIntervalSec": 25,
+    "allowSendDm": true,
+    "allowPublicComment": false,
+    "dailyCommentLimit": 10,
+    "roamEnabled": false,
+    "roamWindow": "20:00-23:30",
+    "roamDailyMax": 1,
+    "roamKeywords": [
+      "哈基米",
+      "猫咪",
+      "鬼畜"
+    ],
+    "roamBlacklist": [
+      "带货",
+      "擦边",
+      "标题党",
+      "纯搬运"
+    ],
+    "roamShareTarget": ""
+  },
+  "douyin": {
+    "enabled": true,
+    "debugPort": 9322,
+    "browserPath": "",
+    "muteOnLaunch": true,
+    "silentMinimize": false,
+    "audioEnabled": true,
+    "allowedStartHour": 8,
+    "allowedEndHour": 23,
+    "sessionMinutes": 10,
+    "stepIntervalSec": 18,
+    "syncToSharedMemory": true,
+    "autoShareToGroup": false,
+    "allowedFriends": [],
+    "allowForwardVideo": false,
+    "dailyForwardLimit": 3,
+    "allowSparkGreeting": false,
+    "dailySparkLimit": 2,
+    "allowAutoReply": false,
+    "dailyReplyLimit": 20,
+    "allowPublicComment": false,
+    "dailyCommentLimit": 5
+  },
+  "sharedMemory": {
+    "enabled": true,
+    "injectOwnerPrivate": true,
+    "injectGroupPublic": true,
+    "allowCatWritePublic": true,
+    "maxEntries": 120,
+    "promptInjectMax": 12
+  },
+  "genericChannel": {
+    "enabled": false,
+    "token": "",
+    "wsPath": "/generic/v1/ws",
+    "allowChannels": [],
+    "allowAllChannels": true,
+    "maxRequestsPerMinute": 20,
+    "injectSharedMemoryPublic": true,
+    "replyTimeoutMs": 120000
+  },
+  "ncm": {
+    "enabled": true,
+    "clientPath": "",
+    "processHookEnabled": true,
+    "notifyOnSoloOpen": true,
+    "soloOpenCooldownMin": 30,
+    "autoStopOnClientExit": true,
+    "trackChangeDebounceSec": 15,
+    "autoReactOnLink": true
+  }
+}

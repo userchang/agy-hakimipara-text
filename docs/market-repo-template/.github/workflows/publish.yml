@@ -1,0 +1,53 @@
+name: Publish Market Catalog
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check, pack, and generate catalog
+        run: |
+          node scripts/market-check.mjs --dir extensions
+          node scripts/market-catalog.mjs --assets-base "https://github.com/${{ github.repository }}/releases/download/" --path-prefix ""
+      - name: Upload release assets for new versions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const { execFileSync } = require('node:child_process');
+            const idx = JSON.parse(fs.readFileSync('market-catalog/index.json', 'utf8'));
+            for (const m of idx.modules) {
+              const tag = m.id + '-v' + m.version;
+              const zip = 'market-catalog/packages/' + m.id + '-v' + m.version + '.zip';
+              m.path = tag + '/' + m.id + '-v' + m.version + '.zip';
+              try {
+                execFileSync('gh', ['release', 'view', tag], { stdio: 'ignore' });
+              } catch {
+                execFileSync('gh', ['release', 'create', tag, zip, '--title', tag, '--notes', m.description], { stdio: 'inherit' });
+              }
+            }
+            fs.writeFileSync('market-catalog/index.json', JSON.stringify(idx, null, 2) + '\n');
+          "
+      - name: Push registry index.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan registry-tmp
+          git reset
+          cp market-catalog/index.json index.json
+          git add index.json
+          git commit -m "chore(registry): update index.json"
+          git push -f origin registry-tmp:registry
