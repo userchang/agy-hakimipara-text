@@ -620,3 +620,32 @@ const consolePages = {
   operations: ['调试与运维', '让桥接，始终井然有序。', '发送测试消息、管理扩展插件与桥接维护。'],
   reference: ['工具参考', '每一种能力，都清晰可见。', '查看提供给猫猫的全部内置工具与用途说明。']
 };
+
+const placeholderCapsuleCatalog = {
+  'plg-daily-brief': { moduleId: 'daily', moduleLabel: '日常工作台', pluginId: 'daily-morning-brief', title: '晨报速览', description: '每日汇总群聊热点、待办与活跃动态的占位插件胶囊。' },
+  'plg-daily-mood': { moduleId: 'daily', moduleLabel: '日常工作台', pluginId: 'daily-mood-radar', title: '心情曲线', description: '记录猫猫当日情绪波动与状态曲线的占位插件胶囊。' },
+  'plg-daily-diary': { moduleId: 'daily', moduleLabel: '日常工作台', pluginId: 'daily-duty-diary', title: '值班手记', description: '按日归档自动对话摘要与关键事件的占位插件胶囊。' },
+  'plg-daily-schedule': { moduleId: 'daily', moduleLabel: '日常工作台', pluginId: 'daily-schedule-board', title: '作息日程', description: '自定义猫猫昼夜作息与提醒时间表的占位插件胶囊。' },
+  'plg-daily-notes': { moduleId: 'daily', moduleLabel: '日常工作台', pluginId: 'daily-quick-sticky', title: '快捷便签', description: '在日常工作台随时记录临时灵感与备忘的占位插件胶囊。' },
+  'plg-behavior-rhythm': { moduleId: 'behavior', moduleLabel: '聊天行为', pluginId: 'behavior-rhythm-tuner', title: '节奏温控', description: '按群聊冷热动态调节插话间隔与回复节奏的占位插件胶囊。' },
+  'plg-behavior-meme': { moduleId: 'behavior', moduleLabel: '聊天行为', pluginId: 'behavior-meme-radar', title: '接梗雷达', description: '识别热门梗句与上下文反差并辅助接梗的占位插件胶囊。' },
+  'plg-behavior-topic': { moduleId: 'behavior', moduleLabel: '聊天行为', pluginId: 'behavior-topic-spark', title: '破冰话题', description: '冷场时按群兴趣自动生成轻巧开场白的占位插件胶囊。' },
+  'plg-behavior-emotion': { moduleId: 'behavior', moduleLabel: '聊天行为', pluginId: 'behavior-emotion-sync', title: '情绪共鸣', description: '感知群友语气并匹配温和安抚或欢快附和的占位插件胶囊。' },
+  'plg-behavior-guard': { moduleId: 'behavior', moduleLabel: '聊天行为', pluginId: 'behavior-courtesy-guard', title: '礼貌护栏', description: '在敏感语境下自动收敛语气并防刷屏的占位插件胶囊。' },
+  'plg-channels-wechat': { moduleId: 'channels', moduleLabel: '接入与频道', pluginId: 'channels-wechat-bridge', title: '微信桥接', description: '将微信群消息与状态转发至统一工作台的占位插件胶囊。' },
+  'plg-channels-telegram': { moduleId: 'channels', moduleLabel: '接入与频道', pluginId: 'channels-telegram-relay', title: '电报中继', description: '双向同步 Telegram 频道与 Bot 会话的占位插件胶囊。' },
+  'plg-channels-discord': { moduleId: 'channels', moduleLabel: '接入与频道', pluginId: 'channels-discord-sync', title: 'Discord 同步', description: '接入 Discord 服务器频道与斜杠指令的占位插件胶囊。' },
+  'plg-channels-rss': { moduleId: 'channels', moduleLabel: '接入与频道', pluginId: 'channels-rss-feed', title: 'RSS 订阅源', description: '订阅博客与资讯源并向指定群聊推送摘要的占位插件胶囊。' },
+  'plg-channels-webhook': { moduleId: 'channels', moduleLabel: '接入与频道', pluginId: 'channels-webhook-hub', title: 'Webhook 入口', description: '接收外部服务事件回调并触发猫猫播报的占位插件胶囊。' },
+  'plg-ops-health': { moduleId: 'ops', moduleLabel: '管理与运维', pluginId: 'ops-health-probe', title: '巡检探针', description: '定时探测网关延迟、接口连通性与异常波动的占位插件胶囊。' },
+  'plg-ops-backup': { moduleId: 'ops', moduleLabel: '管理与运维', pluginId: 'ops-snapshot-backup', title: '快照备份', description: '一键导出与定时归档人设、记忆和配置快照的占位插件胶囊。' },
+  'plg-ops-audit': { moduleId: 'ops', moduleLabel: '管理与运维', pluginId: 'ops-audit-trail', title: '审计轨迹', description: '按时间线检索管理操作与插件变更记录的占位插件胶囊。' },
+  'plg-ops-quota': { moduleId: 'ops', moduleLabel: '管理与运维', pluginId: 'ops-quota-breaker', title: '配额熔断', description: '为单群或全局设置日消耗阈值与自动降级的占位插件胶囊。' },
+  'plg-ops-sandbox': { moduleId: 'ops', moduleLabel: '管理与运维', pluginId: 'ops-sandbox-lab', title: '沙盒演练', description: '离线回放消息样本并安全测试插件响应的占位插件胶囊。' },
+};
+
+Object.entries(placeholderCapsuleCatalog).forEach(([cid, info]) => {
+  consolePages[cid] = [info.title, info.moduleLabel + ' · 占位插件胶囊', info.description];
+});
+window.PLACEHOLDER_CAPSULE_CATALOG = placeholderCapsuleCatalog;
+

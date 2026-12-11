@@ -32,6 +32,9 @@
     "node": ">=22.13.0"
   },
   "scripts": {
+    "dev": "PORT=3000 HOST=0.0.0.0 AISTUDIO_UI_PREVIEW=1 node src/bridge.js",
+    "build": "node scripts/syntax-check.mjs",
+    "lint": "node scripts/syntax-check.mjs",
     "start": "node src/bridge.js",
     "console": "node scripts/open-console.mjs",
     "install:plugin": "node scripts/install-local.mjs",

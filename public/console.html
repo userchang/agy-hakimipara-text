@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>AGY哈基米控制台 · Bilibili 陆嘉静</title>
+<meta name="description" content="AGY哈基米控制台 (HAKIMI☆PARA) Web 控制台前端界面与本地桥接工作台。">
+<meta property="og:title" content="AGY哈基米控制台">
+<meta property="og:description" content="AGY哈基米控制台 (HAKIMI☆PARA) Web 控制台前端界面与本地桥接工作台。">
 <script>
 // 主题与交互引导：支持液态玻璃、清透磨砂、省电简洁三种模式（均支持深/浅色）以及自定义背景参数预加载
 (function () {
@@ -12,13 +15,16 @@
   var simpleFlag = null;
   var styleMode = null;
   var bgPrefsRaw = null;
+  var sidebarMode = null;
   try {
     saved = localStorage.getItem('agy-hakimipara-theme');
     simpleFlag = localStorage.getItem('agy-hakimipara-simple-mode');
     styleMode = localStorage.getItem('agy-hakimipara-style-mode');
     bgPrefsRaw = localStorage.getItem('agy-hakimipara-bg-prefs');
+    sidebarMode = localStorage.getItem('agy-hakimipara-sidebar-mode');
   } catch (error) {}
   var root = document.documentElement;
+  root.dataset.sidebarMode = sidebarMode === 'drawer' ? 'drawer' : 'list';
   var theme = (saved === 'light' || saved === 'google-light' || saved === 'google-frosted-light') ? 'light' : 'dark';
   if (styleMode !== 'liquid' && styleMode !== 'frosted' && styleMode !== 'simple') {
     var isLegacySimple = simpleFlag === '1' || (simpleFlag !== '0' && (saved === 'google-dark' || saved === 'google-light'));
@@ -65,27 +71,95 @@
   <a class="skip-link" href="#mainContent">跳到主要内容</a>
   <aside class="sidebar" aria-label="控制台导航">
     <a href="#overview" class="brand"><span class="brand-avatar-wrap"><img src="/author-avatar.jpg?v=2" alt="陆嘉静" class="brand-avatar"></span><span class="brand-text-wrap"><span class="brand-title-row"><span class="brand-title">AGY哈基米控制台</span><span class="brand-ver-pill" id="brandVerBadge">v3.1.6</span></span><small id="brandSubtitle">客户端内置引擎工作台</small></span></a>
+    <div class="sidebar-mode-bar" role="group" aria-label="侧边栏展示模式">
+      <button type="button" class="sidebar-mode-btn is-active" data-sidebar-mode-btn="list" aria-pressed="true" title="列表模式：每个模块最多展示 5 个胶囊，支持展开更多与长按拖动排序">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="20" y2="12"/><line x1="8" y1="18" x2="20" y2="18"/><circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/></svg>
+        <span>列表模式</span>
+      </button>
+      <button type="button" class="sidebar-mode-btn" data-sidebar-mode-btn="drawer" aria-pressed="false" title="抽屉模式：顶部四个模块图标切换，下方完整展示当前模块的全部胶囊">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="5" rx="1.5"/><rect x="3" y="11" width="18" height="10" rx="2"/><line x1="7" y1="16" x2="17" y2="16"/></svg>
+        <span>抽屉模式</span>
+      </button>
+    </div>
+    <div id="sidebarDrawerBar" class="sidebar-drawer-bar" role="tablist" aria-label="侧边栏模块抽屉" hidden>
+      <button type="button" class="sidebar-drawer-tab is-active" data-drawer-module="daily" role="tab" aria-selected="true" aria-label="日常工作台" title="日常工作台">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.6"/><rect x="14" y="3" width="7" height="5" rx="1.6"/><rect x="14" y="12" width="7" height="9" rx="1.6"/><rect x="3" y="16" width="7" height="5" rx="1.6"/></svg>
+        <span class="sidebar-drawer-dot" aria-hidden="true"></span>
+      </button>
+      <button type="button" class="sidebar-drawer-tab" data-drawer-module="behavior" role="tab" aria-selected="false" aria-label="聊天行为" title="聊天行为">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></svg>
+        <span class="sidebar-drawer-dot" aria-hidden="true"></span>
+      </button>
+      <button type="button" class="sidebar-drawer-tab" data-drawer-module="channels" role="tab" aria-selected="false" aria-label="接入与频道" title="接入与频道">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2.5v5M15 2.5v5"/><path d="M6 7.5h12v3.5a6 6 0 0 1-12 0z"/><path d="M12 17v4.5"/></svg>
+        <span class="sidebar-drawer-dot" aria-hidden="true"></span>
+      </button>
+      <button type="button" class="sidebar-drawer-tab" data-drawer-module="ops" role="tab" aria-selected="false" aria-label="管理与运维" title="管理与运维">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l5.5-5L4 7"/><path d="M12.5 19H20"/></svg>
+        <span class="sidebar-drawer-dot" aria-hidden="true"></span>
+      </button>
+    </div>
+    <div id="sidebarDrawerHeader" class="sidebar-drawer-header" hidden>
+      <span id="sidebarDrawerTitle" class="sidebar-drawer-title">日常工作台</span>
+      <span id="sidebarDrawerCount" class="sidebar-drawer-count">4 项</span>
+    </div>
     <nav id="mainNav">
-      <div class="nav-label">日常工作台</div>
-      <button data-view="overview" class="nav-item active" aria-current="page"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="9" rx="1.6"/><rect x="14" y="3" width="7" height="5" rx="1.6"/><rect x="14" y="12" width="7" height="9" rx="1.6"/><rect x="3" y="16" width="7" height="5" rx="1.6"/></svg></span>运行总览</button>
-      <button data-view="live" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></span>实时围观<span class="nav-count" id="liveActiveCount">0</span></button>
-      <button data-view="persona" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span>猫猫形象</button>
-      <button data-view="memory" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><ellipse cx="12" cy="5.5" rx="8" ry="2.8"/><path d="M4 5.5v6c0 1.6 3.6 2.8 8 2.8s8-1.2 8-2.8v-6"/><path d="M4 11.5v6c0 1.6 3.6 2.8 8 2.8s8-1.2 8-2.8v-6"/></svg></span>长期记忆<span class="nav-count" id="navMemoryCount">—</span></button>
-      <div class="nav-label">聊天行为</div>
-      <button data-view="social-v2" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></svg></span>发言模式</button>
-      <button data-view="social-v1" class="nav-item" style="display:none"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg></span>一代仿真<span class="nav-note">V1</span></button>
-      <button data-view="slang" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2.5 4.5H8a4 4 0 0 1 4 4V21a3 3 0 0 0-3-3H2.5z"/><path d="M21.5 4.5H16a4 4 0 0 0-4 4V21a3 3 0 0 1 3-3h6.5z"/></svg></span>黑话词库</button>
-      <div class="nav-label">接入与频道</div>
-      <button data-view="onboarding" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 2.5v5M15 2.5v5"/><path d="M6 7.5h12v3.5a6 6 0 0 1-12 0z"/><path d="M12 17v4.5"/></svg></span>机器人接入<span class="nav-note" id="navOnebotBadge">向导</span></button>
-      <button data-view="sessions" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l8 3v6c0 4.8-3.4 8-8 9-4.6-1-8-4.2-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg></span>群聊与白名单</button>
-      <button data-view="bilibili" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="6.5" width="18" height="13" rx="2.6"/><path d="M8 2.5l4 4 4-4"/><path d="M9 12v2M15 12v2"/></svg></span>B站接入<span class="nav-note" id="navBiliBadge">扫码</span></button>
-      <button data-view="douyin" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 18a4 4 0 1 1-4-4V7a1 1 0 0 1 1-1h3v10a4 4 0 0 1 0 2z"/><path d="M9 6c1.6 3.5 4.2 5.2 8 5.5v3.3c-3.1-.1-5.6-1-8-2.6"/></svg></span>刷抖音<span class="nav-note" id="navDouyinBadge">空闲</span></button>
-      <button data-view="ncm" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.2"/><path d="M12 6.2a5.8 5.8 0 0 1 5.8 5.8"/></svg></span>网易云接入<span class="nav-note" id="navNcmBadge">扫码</span></button>
-      <div class="nav-label">管理与运维</div>
-      <button data-view="usage" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 20.5h18"/><path d="M6.5 16.5v-5M11.5 16.5V6M16.5 16.5v-3M21 16.5V9"/></svg></span>令牌与花费</button>
-      <button data-view="access" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4.5" y="10.5" width="15" height="10" rx="2.2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg></span>访问与安全</button>
-      <button data-view="operations" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 17l5.5-5L4 7"/><path d="M12.5 19H20"/></svg></span>调试与运维</button>
-      <button data-view="reference" class="nav-item" style="display:none"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.1"/></svg></span>工具参考</button>
+      <div class="nav-module-group" data-nav-module="daily">
+        <div class="nav-label"><span>日常工作台</span><span class="nav-label-count" hidden>9</span></div>
+        <div class="nav-module-items">
+          <button data-view="overview" class="nav-item active" aria-current="page"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="9" rx="1.6"/><rect x="14" y="3" width="7" height="5" rx="1.6"/><rect x="14" y="12" width="7" height="9" rx="1.6"/><rect x="3" y="16" width="7" height="5" rx="1.6"/></svg></span>运行总览</button>
+          <button data-view="live" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></span>实时围观<span class="nav-count" id="liveActiveCount">0</span></button>
+          <button data-view="persona" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span>猫猫形象</button>
+          <button data-view="memory" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><ellipse cx="12" cy="5.5" rx="8" ry="2.8"/><path d="M4 5.5v6c0 1.6 3.6 2.8 8 2.8s8-1.2 8-2.8v-6"/><path d="M4 11.5v6c0 1.6 3.6 2.8 8 2.8s8-1.2 8-2.8v-6"/></svg></span>长期记忆<span class="nav-count" id="navMemoryCount">—</span></button>
+          <button data-view="plg-daily-brief" data-plugin-id="daily-morning-brief" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg></span>晨报速览<span class="nav-placeholder-tag">占位</span></button>
+          <button data-view="plg-daily-mood" data-plugin-id="daily-mood-radar" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></span>心情曲线<span class="nav-placeholder-tag">占位</span></button>
+          <button data-view="plg-daily-diary" data-plugin-id="daily-duty-diary" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>值班手记<span class="nav-placeholder-tag">占位</span></button>
+          <button data-view="plg-daily-schedule" data-plugin-id="daily-schedule-board" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span>作息日程<span class="nav-placeholder-tag">占位</span></button>
+          <button data-view="plg-daily-notes" data-plugin-id="daily-quick-sticky" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg></span>快捷便签<span class="nav-placeholder-tag">占位</span></button>
+        </div>
+      </div>
+      <div class="nav-module-group" data-nav-module="behavior">
+        <div class="nav-label"><span>聊天行为</span><span class="nav-label-count" hidden>7</span></div>
+        <div class="nav-module-items">
+          <button data-view="social-v2" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></svg></span>发言模式</button>
+          <button data-view="social-v1" class="nav-item" style="display:none"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg></span>一代仿真<span class="nav-note">V1</span></button>
+          <button data-view="slang" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2.5 4.5H8a4 4 0 0 1 4 4V21a3 3 0 0 0-3-3H2.5z"/><path d="M21.5 4.5H16a4 4 0 0 0-4 4V21a3 3 0 0 1 3-3h6.5z"/></svg></span>黑话词库</button>
+          <button data-view="plg-behavior-rhythm" data-plugin-id="behavior-rhythm-tuner" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg></span>节奏温控<span class="nav-placeholder-tag">占位</span></button>
+          <button data-view="plg-behavior-meme" data-plugin-id="behavior-meme-radar" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg></span>接梗雷达<span class="nav-placeholder-tag">占位</span></button>
+          <button data-view="plg-behavior-topic" data-plugin-id="behavior-topic-spark" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>破冰话题<span class="nav-placeholder-tag">占位</span></button>
+          <button data-view="plg-behavior-emotion" data-plugin-id="behavior-emotion-sync" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg></span>情绪共鸣<span class="nav-placeholder-tag">占位</span></button>
+          <button data-view="plg-behavior-guard" data-plugin-id="behavior-courtesy-guard" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span>礼貌护栏<span class="nav-placeholder-tag">占位</span></button>
+        </div>
+      </div>
+      <div class="nav-module-group" data-nav-module="channels">
+        <div class="nav-label"><span>接入与频道</span><span class="nav-label-count" hidden>10</span></div>
+        <div class="nav-module-items">
+          <button data-view="onboarding" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 2.5v5M15 2.5v5"/><path d="M6 7.5h12v3.5a6 6 0 0 1-12 0z"/><path d="M12 17v4.5"/></svg></span>机器人接入<span class="nav-note" id="navOnebotBadge">向导</span></button>
+          <button data-view="sessions" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l8 3v6c0 4.8-3.4 8-8 9-4.6-1-8-4.2-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg></span>群聊与白名单</button>
+          <button data-view="bilibili" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="6.5" width="18" height="13" rx="2.6"/><path d="M8 2.5l4 4 4-4"/><path d="M9 12v2M15 12v2"/></svg></span>B站接入<span class="nav-note" id="navBiliBadge">扫码</span></button>
+          <button data-view="douyin" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 18a4 4 0 1 1-4-4V7a1 1 0 0 1 1-1h3v10a4 4 0 0 1 0 2z"/><path d="M9 6c1.6 3.5 4.2 5.2 8 5.5v3.3c-3.1-.1-5.6-1-8-2.6"/></svg></span>刷抖音<span class="nav-note" id="navDouyinBadge">空闲</span></button>
+          <button data-view="ncm" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.2"/><path d="M12 6.2a5.8 5.8 0 0 1 5.8 5.8"/></svg></span>网易云接入<span class="nav-note" id="navNcmBadge">扫码</span></button>
+          <button data-view="plg-channels-wechat" data-plugin-id="channels-wechat-bridge" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></span>微信桥接<span class="nav-placeholder-tag">占位</span></button>
+          <button data-view="plg-channels-telegram" data-plugin-id="channels-telegram-relay" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg></span>电报中继<span class="nav-placeholder-tag">占位</span></button>
+          <button data-view="plg-channels-discord" data-plugin-id="channels-discord-sync" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="3"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/></svg></span>Discord 同步<span class="nav-placeholder-tag">占位</span></button>
+          <button data-view="plg-channels-rss" data-plugin-id="channels-rss-feed" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.5"/></svg></span>RSS 订阅源<span class="nav-placeholder-tag">占位</span></button>
+          <button data-view="plg-channels-webhook" data-plugin-id="channels-webhook-hub" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></span>Webhook 入口<span class="nav-placeholder-tag">占位</span></button>
+        </div>
+      </div>
+      <div class="nav-module-group" data-nav-module="ops">
+        <div class="nav-label"><span>管理与运维</span><span class="nav-label-count" hidden>8</span></div>
+        <div class="nav-module-items">
+          <button data-view="usage" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 20.5h18"/><path d="M6.5 16.5v-5M11.5 16.5V6M16.5 16.5v-3M21 16.5V9"/></svg></span>令牌与花费</button>
+          <button data-view="access" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4.5" y="10.5" width="15" height="10" rx="2.2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg></span>访问与安全</button>
+          <button data-view="operations" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 17l5.5-5L4 7"/><path d="M12.5 19H20"/></svg></span>调试与运维</button>
+          <button data-view="reference" class="nav-item" style="display:none"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.1"/></svg></span>工具参考</button>
+          <button data-view="plg-ops-health" data-plugin-id="ops-health-probe" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span>巡检探针<span class="nav-placeholder-tag">占位</span></button>
+          <button data-view="plg-ops-backup" data-plugin-id="ops-snapshot-backup" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></span>快照备份<span class="nav-placeholder-tag">占位</span></button>
+          <button data-view="plg-ops-audit" data-plugin-id="ops-audit-trail" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>审计轨迹<span class="nav-placeholder-tag">占位</span></button>
+          <button data-view="plg-ops-quota" data-plugin-id="ops-quota-breaker" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>配额熔断<span class="nav-placeholder-tag">占位</span></button>
+          <button data-view="plg-ops-sandbox" data-plugin-id="ops-sandbox-lab" data-placeholder-capsule="1" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6"/><path d="M10 3v6.5L4.5 19A1.5 1.5 0 0 0 5.8 21h12.4a1.5 1.5 0 0 0 1.3-2L14 9.5V3"/></svg></span>沙盒演练<span class="nav-placeholder-tag">占位</span></button>
+        </div>
+      </div>
     </nav>
     <div class="sidebar-bottom service-monitor" id="sidebarServiceMonitor" role="status" aria-live="polite" title="点击前往运行总览">
       <div class="sm-head">
@@ -4192,6 +4266,24 @@
       <div id="usagePrices" class="meta">读取中…</div>
       </div></details>
     </section>
+    <section id="section-plugin-placeholder" class="card span-all plugin-placeholder-panel" hidden>
+      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+        <div>
+          <div class="row" style="gap:8px;align-items:center;margin:0 0 6px;flex-wrap:wrap">
+            <h2 id="plgPlaceholderTitle" style="margin:0">插件占位胶囊</h2>
+            <span class="pill" id="plgPlaceholderModulePill">模块</span>
+            <span class="pill" id="plgPlaceholderPluginPill">插件 ID</span>
+          </div>
+          <p class="meta" id="plgPlaceholderDesc" style="margin:0;line-height:1.6">该胶囊用于演示插件市场接入后的侧边栏模块分组、展开折叠、长按拖动排序与抽屉模式。</p>
+        </div>
+        <div class="row" style="gap:8px;margin:0;flex:0 0 auto">
+          <button type="button" class="small primary" id="plgPlaceholderOpenMarketBtn">在插件商店中查看对应插件</button>
+        </div>
+      </div>
+      <div class="market-hint-box" style="margin-top:14px">
+        <div class="meta" id="plgPlaceholderHint">每个插件对应左侧模块中的一个独立胶囊；你可以在左侧长按拖动调整它的顺序，或在顶部切换抽屉模式快速浏览同模块全部胶囊。</div>
+      </div>
+    </section>
       </div>
       <div class="overview-footnote" data-page="overview"><span id="accessSummary">正在读取访问范围…</span><button class="text-button" data-view="sessions">管理访问范围 →</button></div>
       <footer class="page-footer"><span>AGY哈基米控制台 <b id="footerVerBadge">v3.1.6</b> · 作者：Bilibili 陆嘉静 · <button type="button" class="text-button" id="footerFeedbackBtn" style="padding:0;font-size:inherit">交流反馈 QQ 群：1139415109</button></span><span id="lastUpdated">等待首次同步</span></footer>
@@ -4510,6 +4602,13 @@
           <button type="button" class="bg-tone-tab" data-color-tone="light" aria-pressed="false">☀ 浅色</button>
         </div>
       </div>
+      <div class="bg-pop-fit-row" style="margin-top:10px">
+        <span class="bg-pop-label">侧边栏模式</span>
+        <div class="bg-tone-tabs" role="group" aria-label="切换侧边栏展示模式">
+          <button type="button" class="bg-tone-tab is-active" data-sidebar-mode-btn="list" aria-pressed="true">列表</button>
+          <button type="button" class="bg-tone-tab" data-sidebar-mode-btn="drawer" aria-pressed="false">抽屉</button>
+        </div>
+      </div>
     </div>
 
     <div class="bg-pop-section bg-pop-divider">
@@ -4584,6 +4683,8 @@
 <script src="/views/bilibili.js" defer></script>
 <script src="/views/douyin.js" defer></script>
 <script src="/views/ncm.js" defer></script>
+<script src="/views/sidebar-nav-logic.js" defer></script>
+<script src="/views/sidebar-nav.js" defer></script>
 <script src="/views/liquid-glass.js" defer></script>
 </body>
 </html>

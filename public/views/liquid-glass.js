@@ -6,7 +6,7 @@
     return typeof v === 'string' && v.startsWith('google-');
   }
   function isMagneticDisabled() {
-    return isGoogleDarkTheme() || document.documentElement.dataset.noMagnetic === '1';
+    return isGoogleDarkTheme() || document.documentElement.dataset.noMagnetic === '1' || document.documentElement.dataset.sidebarDragging === '1';
   }
   var opts = { refract: 1.20, disp: 0.32, rim: 0.82, mag: 0.28, svgScale: 22 };
   try {
@@ -277,8 +277,21 @@
 
     activeSprings.forEach(function (st) {
       var el = st.el;
-      if (!el || !el.isConnected || el.disabled) {
-        if (el) {
+      if (
+        !el || !el.isConnected || el.disabled
+        || document.documentElement.dataset.sidebarDragging === '1'
+        || (el.classList && (
+          el.classList.contains('is-dragging')
+          || el.classList.contains('is-drag-holding')
+          || el.classList.contains('is-drag-settling')
+          || el.classList.contains('is-drag-shifting')
+        ))
+      ) {
+        if (el && !(el.classList && (
+          el.classList.contains('is-dragging')
+          || el.classList.contains('is-drag-settling')
+          || el.classList.contains('is-drag-shifting')
+        ))) {
           el.style.transform = '';
           el.removeAttribute('data-spring-pressed');
         }
@@ -333,10 +346,28 @@
     }
   }
 
+  window.__lgCancelSpringFor = function (el) {
+    if (!el) return;
+    var st = springStates.get(el);
+    if (st) {
+      st.tx = 0; st.ty = 0; st.sx = 1; st.sy = 1;
+      st.vx = 0; st.vy = 0; st.vsx = 0; st.vsy = 0;
+      st.ttx = 0; st.tty = 0; st.tsx = 1; st.tsy = 1;
+      st.magOx = 0; st.magOy = 0;
+      st.hovered = false;
+      st.pressed = false;
+      activeSprings.delete(st);
+    }
+    if (hoveredSpringEl === el) hoveredSpringEl = null;
+    el.removeAttribute('data-spring-pressed');
+  };
+
   document.addEventListener('pointerover', function (ev) {
-    if (reducedMotion || isMagneticDisabled() || ev.pointerType === 'touch' || !ev.target || !ev.target.closest) return;
+    if (reducedMotion || isMagneticDisabled() || ev.pointerType === 'touch' || document.documentElement.dataset.sidebarDragging === '1' || !ev.target || !ev.target.closest) return;
+    if (ev.target.closest('.nav-drag-handle')) return;
     var btn = ev.target.closest(SPRING_SEL);
     if (!btn || isCardEaseElement(btn)) return;
+    if (btn.classList && (btn.classList.contains('is-dragging') || btn.classList.contains('is-drag-holding') || btn.classList.contains('is-drag-settling') || btn.classList.contains('is-drag-shifting'))) return;
     if (ev.relatedTarget && btn.contains(ev.relatedTarget)) return;
     hoveredSpringEl = btn;
     btn.classList.remove('is-stagger-pop');
@@ -370,6 +401,7 @@
 
   document.addEventListener('pointerdown', function (ev) {
     if (isGoogleDarkTheme() || ev.button !== 0 || !ev.target || !ev.target.closest) return;
+    if (ev.target.closest('.nav-drag-handle')) return;
     var btn = ev.target.closest(SPRING_SEL);
     if (!btn || isCardEaseElement(btn)) return;
     if (
@@ -396,6 +428,15 @@
       window.removeEventListener('pointerup', release, true);
       window.removeEventListener('pointercancel', release, true);
       btn.removeAttribute('data-spring-pressed');
+      if (
+        document.documentElement.dataset.sidebarDragging === '1'
+        || (btn.classList && (btn.classList.contains('is-dragging') || btn.classList.contains('is-drag-settling')))
+      ) {
+        st.pressed = false;
+        st.hovered = false;
+        activeSprings.delete(st);
+        return;
+      }
       if (!st.pressed) return;
       st.pressed = false;
       if (upEv && upEv.type === 'pointercancel') {

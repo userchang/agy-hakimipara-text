@@ -333,13 +333,13 @@
       animation: none !important;
     }
   }
-  html[data-theme][data-theme-variant^="google-"] button,
+  html[data-theme][data-theme-variant^="google-"] button:not(.is-dragging):not(.is-drag-holding):not(.is-drag-settling):not(.is-drag-shifting),
   html[data-theme][data-theme-variant^="google-"] .metric-link,
   html[data-theme][data-theme-variant^="google-"] .persona-item,
   html[data-theme][data-theme-variant^="google-"] .update-pill-btn,
   html[data-theme][data-theme-variant^="google-"] .icon-button,
-  html[data-theme][data-theme-variant^="google-"] .nav-item,
-  html[data-theme][data-theme-variant^="google-"] .sidebar .nav-item:not(.active),
+  html[data-theme][data-theme-variant^="google-"] .nav-item:not(.is-dragging):not(.is-drag-holding):not(.is-drag-settling):not(.is-drag-shifting),
+  html[data-theme][data-theme-variant^="google-"] .sidebar .nav-item:not(.active):not(.is-dragging):not(.is-drag-holding):not(.is-drag-settling):not(.is-drag-shifting),
   html[data-theme][data-theme-variant^="google-"] .tag,
   html[data-theme][data-theme-variant^="google-"] .overview-summary .metric,
   html[data-theme][data-theme-variant^="google-"] .card,
@@ -351,13 +351,13 @@
     transform: none !important;
     transition: background-color 65ms cubic-bezier(0.2, 0, 0, 1), border-color 65ms cubic-bezier(0.2, 0, 0, 1), color 65ms cubic-bezier(0.2, 0, 0, 1), opacity 65ms linear !important;
   }
-  html[data-theme][data-theme-variant^="google-"] button:not(:disabled):active,
+  html[data-theme][data-theme-variant^="google-"] button:not(:disabled):not(.is-dragging):not(.is-drag-settling):not(.is-drag-shifting):active,
   html[data-theme][data-theme-variant^="google-"] .update-pill-btn:not(:disabled):active,
   html[data-theme][data-theme-variant^="google-"] .icon-button:not(:disabled):active {
     transform: scale(0.985) !important;
     transition-duration: 50ms !important;
   }
-  html[data-theme][data-theme-variant^="google-"] .sidebar .nav-item:active,
+  html[data-theme][data-theme-variant^="google-"] .sidebar .nav-item:not(.is-dragging):not(.is-drag-holding):not(.is-drag-settling):not(.is-drag-shifting):active,
   html[data-theme][data-theme-variant^="google-"] .metric-link:active,
   html[data-theme][data-theme-variant^="google-"] .aq-select-option:active,
   html[data-theme][data-theme-variant^="google-"] .v2-main-tabs .v2-main-tab:active {
@@ -1449,6 +1449,103 @@
     border-color: transparent;
     color: var(--text-strong);
     box-shadow: none;
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar-mode-bar {
+    background: var(--m3-surface-nested, rgba(18, 22, 31, 0.50));
+    border-color: var(--m3-divider);
+    box-shadow: none;
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar button.sidebar-mode-btn {
+    border-radius: 11px;
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-color: transparent;
+    color: var(--text-secondary);
+    box-shadow: none;
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar button.sidebar-mode-btn:hover:not(.is-active) {
+    background: var(--m3-state-hover);
+    border-color: transparent;
+    color: var(--text-strong);
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar button.sidebar-mode-btn.is-active,
+  html[data-theme][data-theme-variant^="google-"] .sidebar button.sidebar-mode-btn.is-active:hover {
+    background: var(--m3-tonal-bg);
+    border-color: transparent;
+    color: var(--m3-tonal-fg);
+    box-shadow: none;
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar-drawer-bar {
+    background: var(--m3-surface-nested, rgba(18, 22, 31, 0.50));
+    border-color: var(--m3-divider);
+    box-shadow: none;
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar button.sidebar-drawer-tab {
+    border-radius: 12px;
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-color: transparent;
+    color: var(--text-secondary);
+    box-shadow: none;
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar button.sidebar-drawer-tab:hover:not(.is-active) {
+    background: var(--m3-state-hover);
+    border-color: transparent;
+    color: var(--text-strong);
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar button.sidebar-drawer-tab.is-active,
+  html[data-theme][data-theme-variant^="google-"] .sidebar button.sidebar-drawer-tab.is-active:hover {
+    background: var(--m3-tonal-bg);
+    border-color: transparent;
+    color: var(--m3-tonal-fg);
+    box-shadow: none;
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar button.nav-module-expand-btn {
+    border-radius: 12px;
+    background: var(--m3-surface-nested, rgba(18, 22, 31, 0.45));
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-color: var(--border);
+    color: var(--text-secondary);
+    box-shadow: none;
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar button.nav-module-expand-btn:hover {
+    background: var(--m3-state-hover);
+    border-color: var(--accent);
+    color: var(--text-strong);
+  }
+  html[data-has-custom-bg="1"][data-theme="dark"] .sidebar .nav-label,
+  html[data-has-custom-bg="1"][data-theme="dark"] .sidebar .sidebar-drawer-title {
+    color: var(--text-strong);
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar .nav-drag-handle:hover {
+    color: var(--m3-tonal-fg);
+    background: var(--m3-state-hover);
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar .nav-drag-placeholder {
+    border-radius: 14px;
+    border-color: var(--m3-tonal-border);
+    background: var(--m3-state-hover);
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar button.nav-item.is-drag-holding {
+    background: var(--m3-state-hover) !important;
+    border-color: var(--m3-tonal-border) !important;
+    transform: scale(0.985);
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar button.nav-item.is-dragging,
+  html[data-theme][data-theme-variant^="google-"] .sidebar button.nav-item.is-drag-settling {
+    background: var(--m3-tonal-bg) !important;
+    border-color: var(--accent) !important;
+    color: var(--m3-tonal-fg) !important;
+    box-shadow: 0 18px 34px -10px rgba(0, 0, 0, 0.46), 0 0 0 1.5px var(--m3-tonal-border) !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar button.nav-item.is-dragging .nav-drag-handle,
+  html[data-theme][data-theme-variant^="google-"] .sidebar button.nav-item.is-drag-settling .nav-drag-handle {
+    color: var(--m3-tonal-fg);
+    opacity: 1;
   }
 
   /* 上传自定义背景图片后增强主标题与副标题在复杂壁纸上的可读性 */

@@ -105,7 +105,7 @@ export async function checkExtensionPackageDir(extDir) {
 
     const rawMod = String(manifest.module || '').trim();
     if (!rawMod) {
-      errors.push('extension.json 缺少必填字段 module（须声明所属控制台模块，其他未归类请填 "operations"）');
+      errors.push('extension.json 缺少必填字段 module（须声明所属侧边栏模块：daily / behavior / channels / ops，其他未归类请填 "ops"）');
     } else {
       modNorm = normalizeExtensionModule(rawMod);
       if (!isKnownConsoleModule(rawMod)) {
@@ -204,7 +204,7 @@ function buildSummaryMarkdown(results) {
   const lines = [
     '### 🧩 插件市场 PR 规范与安全审查报告',
     '',
-    `> 可选模块列表：${CONSOLE_MODULES.map((m) => `\`${m.id}\`(${m.label})`).join('、')}；其余功能统一归入 \`operations\`(调试与运维)。`,
+    `> 可选模块列表：${CONSOLE_MODULES.map((m) => `\`${m.id}\`(${m.label})`).join('、')}；其余功能统一归入 \`ops\`(管理与运维)。`,
     '',
     '| 插件 ID | 名称 | 版本 | 归属模块 | 声明能力 | 检查结果 |',
     '|---|---|---|---|---|---|',

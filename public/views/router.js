@@ -307,6 +307,33 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   currentConsolePage = page;
   ensurePageBootLoaded(page);
   document.querySelectorAll('[data-page]').forEach(el => { el.hidden = el.dataset.page !== page; });
+  const plgPlaceholderSec = document.getElementById('section-plugin-placeholder');
+  const plgMeta = window.PLACEHOLDER_CAPSULE_CATALOG && window.PLACEHOLDER_CAPSULE_CATALOG[page];
+  if (plgPlaceholderSec) {
+    if (plgMeta) {
+      plgPlaceholderSec.hidden = false;
+      const tEl = document.getElementById('plgPlaceholderTitle');
+      const mEl = document.getElementById('plgPlaceholderModulePill');
+      const pEl = document.getElementById('plgPlaceholderPluginPill');
+      const dEl = document.getElementById('plgPlaceholderDesc');
+      const openBtn = document.getElementById('plgPlaceholderOpenMarketBtn');
+      if (tEl) tEl.textContent = plgMeta.title;
+      if (mEl) mEl.textContent = '归属模块 · ' + plgMeta.moduleLabel;
+      if (pEl) pEl.textContent = '对应插件 · ' + plgMeta.pluginId;
+      if (dEl) dEl.textContent = plgMeta.description;
+      if (openBtn) {
+        openBtn.onclick = () => {
+          if (typeof window.openMarketDrawerForPlugin === 'function') {
+            window.openMarketDrawerForPlugin(plgMeta.moduleId, plgMeta.pluginId);
+          } else if (typeof openMarketDrawer === 'function') {
+            openMarketDrawer();
+          }
+        };
+      }
+    } else {
+      plgPlaceholderSec.hidden = true;
+    }
+  }
   document.querySelectorAll('#mainNav [data-view]').forEach(button => {
     const selected = button.dataset.view === page;
     button.classList.toggle('active', selected);
@@ -320,6 +347,9 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   document.title = consolePages[page][0] + ' · AGY哈基米控制台';
   if (typeof window.onConsolePageChangedForMarket === 'function') {
     window.onConsolePageChangedForMarket(page);
+  }
+  if (typeof window.onConsolePageChangedForSidebar === 'function') {
+    window.onConsolePageChangedForSidebar(page);
   }
   if (updateHash && location.hash !== '#' + page) history.pushState({}, '', '#' + page);
   closeConsoleSearch();

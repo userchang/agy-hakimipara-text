@@ -7,17 +7,40 @@ let marketDrawerOpen = false;
 let marketBusy = false;
 let marketPollTimer = null;
 
+let marketHighlightPluginId = '';
+
+const MARKET_FALLBACK_MODULES = [
+  { id: 'daily', label: '日常工作台', description: '运行总览、实时围观、猫猫形象、长期记忆及日常效率类插件胶囊' },
+  { id: 'behavior', label: '聊天行为', description: '发言模式、黑话词库、接梗互动与聊天节奏类插件胶囊' },
+  { id: 'channels', label: '接入与频道', description: '机器人接入、群聊白名单、多平台频道与外部订阅桥接类插件胶囊' },
+  { id: 'ops', label: '管理与运维', description: '令牌与花费、访问与安全、巡检备份、诊断工具及未归类插件胶囊' },
+];
+
 function marketCurrentPageId() {
   return typeof currentConsolePage === 'string' && currentConsolePage ? currentConsolePage : 'overview';
 }
 
-function marketFindModuleMeta(modId) {
-  const mods = Array.isArray(marketState?.modulesMeta) ? marketState.modulesMeta : [];
-  return mods.find((m) => m.id === modId) || {
-    id: modId || 'operations',
-    label: modId === 'operations' ? '调试与运维' : (typeof consolePages !== 'undefined' && consolePages[modId]?.[0]) || '调试与运维',
-    description: '',
+function marketCurrentModuleId() {
+  const page = marketCurrentPageId();
+  if (typeof window !== 'undefined' && window.SidebarNavLogic && typeof window.SidebarNavLogic.resolveDrawerModuleForView === 'function') {
+    return window.SidebarNavLogic.resolveDrawerModuleForView(page);
+  }
+  const fallbackMap = {
+    overview: 'daily', live: 'daily', persona: 'daily', memory: 'daily',
+    'social-v2': 'behavior', 'social-v1': 'behavior', slang: 'behavior',
+    onboarding: 'channels', sessions: 'channels', bilibili: 'channels', douyin: 'channels', ncm: 'channels',
+    usage: 'ops', access: 'ops', operations: 'ops', reference: 'ops',
   };
+  return fallbackMap[page] || 'ops';
+}
+
+function marketFindModuleMeta(modId) {
+  const mods = Array.isArray(marketState?.modulesMeta) && marketState.modulesMeta.length
+    ? marketState.modulesMeta
+    : MARKET_FALLBACK_MODULES;
+  return mods.find((m) => m.id === modId)
+    || MARKET_FALLBACK_MODULES.find((m) => m.id === modId)
+    || MARKET_FALLBACK_MODULES[3];
 }
 
 function marketSourceText(info) {
@@ -34,14 +57,14 @@ function updateTopbarMarketBadge() {
   const btn = document.getElementById('openMarketBtn');
   const badge = document.getElementById('marketBadgeCount');
   const tabBtn = document.getElementById('marketCurrentTabBtn');
-  const page = marketCurrentPageId();
-  const modMeta = marketFindModuleMeta(page);
+  const modId = marketCurrentModuleId();
+  const modMeta = marketFindModuleMeta(modId);
 
   if (btn) {
-    btn.title = `插件商店 · 查看「${modMeta.label}」可添加的扩展`;
+    btn.title = `插件商店 · 查看「${modMeta.label}」模块插件`;
   }
   if (tabBtn) {
-    tabBtn.textContent = `当前模块 (${modMeta.label})`;
+    tabBtn.textContent = `当前模块 · ${modMeta.label}`;
   }
   if (!badge) return;
 
@@ -82,11 +105,18 @@ function renderMarketCard(item, { showModulePill = true } = {}) {
   const tagsHtml = (Array.isArray(item.tags) ? item.tags : []).slice(0, 4)
     .map((t) => `<span class="pill">${esc(t)}</span>`).join('');
   const modPill = showModulePill
-    ? `<span class="pill b">${esc(item.moduleLabel || '调试与运维')}</span>`
+    ? `<span class="pill b">${esc(item.moduleLabel || '管理与运维')}</span>`
+    : '';
+  const capsuleId = String(item.capsuleId || '').trim();
+  const capsuleLabel = String(item.capsuleLabel || item.name || '').trim();
+  const capsulePill = capsuleLabel
+    ? `<span class="pill market-capsule-pill" title="1 插件对应 1 个左侧功能胶囊">胶囊：${esc(capsuleLabel)}</span>`
     : '';
 
   let statusPill = '';
-  if (item.revokedReason) {
+  if (item.placeholder) {
+    statusPill = '<span class="pill y">占位插件</span>';
+  } else if (item.revokedReason) {
     statusPill = `<span class="pill r" title="${esc(item.revokedReason)}">已撤回</span>`;
   } else if (item.foreign) {
     statusPill = '<span class="pill y">本地自写同名</span>';
@@ -97,22 +127,34 @@ function renderMarketCard(item, { showModulePill = true } = {}) {
   }
 
   const actions = [];
-  if (item.foreign) {
+  if (item.placeholder) {
+    if (capsuleId) {
+      actions.push(`<button type="button" class="small primary" data-mkt-open-capsule="${esc(capsuleId)}">前往对应胶囊 →</button>`);
+    }
+    actions.push('<span class="meta">界面测试占位项</span>');
+  } else if (item.foreign) {
     actions.push('<span class="meta">存在手写扩展，不可覆盖</span>');
   } else if (item.blocked) {
     actions.push(`<span class="meta err">${esc(item.blocked)}</span>`);
   } else if (!item.installed) {
     actions.push(`<button type="button" class="small primary" data-mkt-install="${id}"${marketBusy ? ' disabled' : ''}>⬇ 安装</button>`);
+    if (capsuleId) {
+      actions.push(`<button type="button" class="small" data-mkt-open-capsule="${esc(capsuleId)}">打开胶囊</button>`);
+    }
   } else {
     if (item.update) {
       actions.push(`<button type="button" class="small primary" data-mkt-install="${id}"${marketBusy ? ' disabled' : ''}>⬆ 升级 v${esc(item.version)}</button>`);
+    }
+    if (capsuleId) {
+      actions.push(`<button type="button" class="small" data-mkt-open-capsule="${esc(capsuleId)}">打开胶囊</button>`);
     }
     actions.push(`<button type="button" class="small" data-mkt-cfg="${id}">⚙️ 配置</button>`);
     actions.push(`<button type="button" class="small" data-mkt-toggle="${id}" data-next="${item.installedEnabled ? '0' : '1'}"${marketBusy ? ' disabled' : ''}>${item.installedEnabled ? '停用' : '启用'}</button>`);
     actions.push(`<button type="button" class="small danger" data-mkt-remove="${id}"${marketBusy ? ' disabled' : ''}>卸载</button>`);
   }
 
-  return `<article class="market-card${item.installed ? ' is-installed' : ''}">
+  const isHighlighted = Boolean(marketHighlightPluginId && marketHighlightPluginId === item.id);
+  return `<article class="market-card${item.installed ? ' is-installed' : ''}${item.placeholder ? ' is-placeholder' : ''}${isHighlighted ? ' is-highlighted' : ''}" data-mkt-card-id="${id}">
     <div class="market-card-head">
       <div style="min-width:0;flex:1">
         <div class="row" style="gap:6px;align-items:center;margin:0 0 3px;flex-wrap:wrap">
@@ -120,6 +162,7 @@ function renderMarketCard(item, { showModulePill = true } = {}) {
           <code style="font-size:11px">${id}</code>
           <span class="meta">v${esc(item.version)}</span>
           ${modPill}
+          ${capsulePill}
           ${statusPill}
         </div>
         <div class="meta">${esc(item.description || '')}</div>
@@ -146,7 +189,7 @@ function renderLocalExtCard(ext) {
           <strong class="market-card-title">${esc(ext.name)}</strong>
           <code style="font-size:11px">${id}</code>
           <span class="pill">本地手写</span>
-          <span class="pill b">${esc(ext.moduleLabel || '调试与运维')}</span>
+          <span class="pill b">${esc(ext.moduleLabel || '管理与运维')}</span>
           ${stateBadge}
         </div>
         <div class="meta">${esc(ext.description || ext.fileName || '')}</div>
@@ -166,12 +209,12 @@ function renderMarketBody() {
   const revokedEl = document.getElementById('marketRevokedBanner');
   if (!body) return;
 
-  const page = marketCurrentPageId();
-  const pageMeta = marketFindModuleMeta(page);
+  const modId = marketCurrentModuleId();
+  const modMeta = marketFindModuleMeta(modId);
   if (sub) {
     sub.textContent = marketTab === 'current'
-      ? `当前页面「${pageMeta.label}」可添加的插件功能（未分类扩展默认归于「调试与运维」）`
-      : '浏览、安装与管理按模块分类的热插拔扩展';
+      ? `按模块归类 · 当前「${modMeta.label}」模块下插件（每个插件对应一个左侧胶囊）`
+      : '按四大模块分类浏览插件，每个插件对应所属模块中的一个胶囊';
   }
   if (pill && marketState?.sourceInfo) {
     pill.textContent = marketSourceText(marketState.sourceInfo);
@@ -199,28 +242,31 @@ function renderMarketBody() {
   }
 
   const allItems = Array.isArray(marketState.list) ? marketState.list : [];
-  const mods = Array.isArray(marketState.modulesMeta) ? marketState.modulesMeta : [];
+  const mods = Array.isArray(marketState.modulesMeta) && marketState.modulesMeta.length
+    ? marketState.modulesMeta
+    : MARKET_FALLBACK_MODULES;
 
   if (marketTab === 'current') {
-    const modItems = allItems.filter((item) => item.module === page);
-    const otherAvail = allItems.filter((item) => item.module !== page && !item.installed).length;
-    const opsHint = page === 'operations'
-      ? '所有未指定分类或跨页面通用的扩展功能也会自动归类到这里。'
-      : '当前仅展示属于本模块的插件；不属于具体模块的通用插件请在「调试与运维」或「全部插件」中查看。';
+    const modItems = allItems.filter((item) => item.module === modId);
+    const otherAvail = allItems.filter((item) => item.module !== modId && !item.installed).length;
+    const modHint = modId === 'ops'
+      ? '每个插件对应左侧「管理与运维」中的一个功能胶囊；未归类插件也会自动汇总于此。'
+      : `当前展示归属「${modMeta.label}」模块的全部插件，每个插件 1:1 对应左侧同模块中的一个胶囊。`;
 
     const cards = modItems.length > 0
       ? modItems.map((it) => renderMarketCard(it, { showModulePill: false })).join('')
       : `<div class="sess-drawer-card">
-          <div class="meta">「${esc(pageMeta.label)}」模块暂时还没有可安装的商店插件。</div>
+          <div class="meta">「${esc(modMeta.label)}」模块暂时还没有可安装的商店插件。</div>
           <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
             ${otherAvail > 0 ? `<button type="button" class="small primary" id="mktJumpAllBtn">浏览全部 ${allItems.length} 个插件</button>` : ''}
             <button type="button" class="small" id="mktJumpDevBtn">🧩 新建本模块扩展模板</button>
           </div>
         </div>`;
 
+    const placeholderCnt = modItems.filter((x) => x.placeholder).length;
     body.innerHTML = `<div class="market-hint-box">
-        <div><b>${esc(pageMeta.label)}</b> · 共 ${modItems.length} 个插件（已装 ${modItems.filter((x) => x.installed).length}）</div>
-        <div class="meta">${esc(opsHint)}</div>
+        <div><b>${esc(modMeta.label)}</b> · 共 ${modItems.length} 个插件（含 ${placeholderCnt} 个占位插件 · 已装 ${modItems.filter((x) => x.installed).length}）</div>
+        <div class="meta">${esc(modHint)}</div>
       </div>
       <div class="market-card-list">${cards}</div>`;
   } else if (marketTab === 'all') {
@@ -228,20 +274,19 @@ function renderMarketBody() {
     const filtered = allItems.filter((it) => {
       if (marketFilterMod && it.module !== marketFilterMod) return false;
       if (!q) return true;
-      const hay = `${it.id} ${it.name} ${it.description} ${(it.tags || []).join(' ')} ${it.moduleLabel}`.toLowerCase();
+      const hay = `${it.id} ${it.name} ${it.description} ${(it.tags || []).join(' ')} ${it.moduleLabel} ${it.capsuleLabel || ''}`.toLowerCase();
       return hay.includes(q);
     });
     const chips = [
       `<button type="button" class="tag${!marketFilterMod ? ' active' : ''}" data-mkt-mod="">全部 (${allItems.length})</button>`,
       ...mods.map((m) => {
         const cnt = marketState.byModuleCounts?.[m.id]?.total || 0;
-        if (!cnt && marketFilterMod !== m.id) return '';
         return `<button type="button" class="tag${marketFilterMod === m.id ? ' active' : ''}" data-mkt-mod="${esc(m.id)}">${esc(m.label)} (${cnt})</button>`;
-      }).filter(Boolean),
+      }),
     ].join('');
 
     body.innerHTML = `<div class="market-toolbar">
-        <input type="search" id="mktSearchInput" value="${esc(marketQuery)}" placeholder="搜索插件名称、ID、标签或模块…">
+        <input type="search" id="mktSearchInput" value="${esc(marketQuery)}" placeholder="搜索插件名称、胶囊名、ID、标签或模块…">
         <div class="market-module-chips">${chips}</div>
       </div>
       <div class="market-card-list">
@@ -264,7 +309,7 @@ function renderMarketBody() {
     body.innerHTML = htmlParts.join('');
   } else {
     const cfg = marketState.sourceInfo || {};
-    const modOpts = mods.map((m) => `<option value="${esc(m.id)}"${m.id === page ? ' selected' : ''}>${esc(m.label)} (${esc(m.id)})</option>`).join('');
+    const modOpts = mods.map((m) => `<option value="${esc(m.id)}"${m.id === modId ? ' selected' : ''}>${esc(m.label)} (${esc(m.id)})</option>`).join('');
     body.innerHTML = `<div class="sess-drawer-card">
         <h4>🌐 插件市场索引源设置</h4>
         <div class="meta u-mb-8">默认「自动」会优先读取远端社区索引，网络不可达或尚未发布远端仓库时自动回退随插件附带的本地示例商店。</div>
@@ -286,12 +331,12 @@ function renderMarketBody() {
 
       <div class="sess-drawer-card">
         <h4>🧩 新建本地插件模板（支持直接提交 PR）</h4>
-        <div class="meta u-mb-8">在数据目录生成包含 <code>extension.json</code>、<code>index.mjs</code>、<code>README.md</code>、<code>LICENSE</code> 的标准插件骨架。新功能若不在已有分类中，请选择 <b>调试与运维 (operations)</b>。</div>
+        <div class="meta u-mb-8">在数据目录生成包含 <code>extension.json</code>、<code>index.mjs</code>、<code>README.md</code>、<code>LICENSE</code> 的标准插件骨架。每个插件归属左侧四大模块之一，并对应一个功能胶囊。</div>
         <label for="mktNewId">插件 ID *（小写字母开头，小写字母/数字/-）</label>
         <input type="text" id="mktNewId" placeholder="例如 my-cool-helper">
-        <label for="mktNewName" class="u-mt-6">插件显示名称 *</label>
+        <label for="mktNewName" class="u-mt-6">插件显示名称（即胶囊名）*</label>
         <input type="text" id="mktNewName" placeholder="例如 群聊实用小助手">
-        <label for="mktNewModule" class="u-mt-6">所属控制台模块 *</label>
+        <label for="mktNewModule" class="u-mt-6">所属侧边栏模块 *</label>
         <select id="mktNewModule">${modOpts}</select>
         <label for="mktNewDesc" class="u-mt-6">功能简介</label>
         <input type="text" id="mktNewDesc" placeholder="一句话描述插件用途">
@@ -304,13 +349,20 @@ function renderMarketBody() {
       <div class="sess-drawer-card">
         <h4>📦 提交 PR 上架规范摘要</h4>
         <div class="meta">1. 必须包含 <code>extension.json</code>、<code>index.mjs</code>、<code>README.md</code>、<code>LICENSE</code>。</div>
-        <div class="meta">2. <code>module</code> 必填：指定归属模块（其他功能统一填 <code>operations</code>）。</div>
+        <div class="meta">2. <code>module</code> 必填：取值为 <code>daily</code> / <code>behavior</code> / <code>channels</code> / <code>ops</code>（其他功能统一填 <code>ops</code>）。</div>
         <div class="meta">3. <code>capabilities</code> 如实声明敏感权限（<code>network</code> / <code>filesystem</code> / <code>process</code> / <code>onebot</code> / <code>external-mcp</code>）。</div>
         <div class="meta">4. 提交前运行 <code>npm run market:check</code> 验证可读性与试加载通过。</div>
       </div>`;
   }
 
   bindMarketBodyEvents();
+
+  if (marketHighlightPluginId) {
+    const targetCard = body.querySelector(`[data-mkt-card-id="${CSS.escape(marketHighlightPluginId)}"]`);
+    if (targetCard && targetCard.scrollIntoView) {
+      targetCard.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }
 }
 
 function bindMarketBodyEvents() {
@@ -338,6 +390,14 @@ function bindMarketBodyEvents() {
   body.querySelectorAll('[data-mkt-mod]').forEach((btn) => btn.addEventListener('click', () => {
     marketFilterMod = btn.dataset.mktMod || '';
     renderMarketBody();
+  }));
+  body.querySelectorAll('[data-mkt-open-capsule]').forEach((btn) => btn.addEventListener('click', () => {
+    const cid = btn.dataset.mktOpenCapsule;
+    if (!cid) return;
+    closeExtensionMarket();
+    if (typeof setConsolePage === 'function') {
+      setConsolePage(cid);
+    }
   }));
   body.querySelectorAll('[data-mkt-install]').forEach((btn) => btn.addEventListener('click', () => {
     void installMarketExtension(btn.dataset.mktInstall);
@@ -385,7 +445,7 @@ function bindMarketBodyEvents() {
   document.getElementById('mktCreateScaffoldBtn')?.addEventListener('click', async () => {
     const id = document.getElementById('mktNewId')?.value?.trim() || '';
     const name = document.getElementById('mktNewName')?.value?.trim() || '';
-    const module = document.getElementById('mktNewModule')?.value || 'operations';
+    const module = document.getElementById('mktNewModule')?.value || 'ops';
     const description = document.getElementById('mktNewDesc')?.value?.trim() || '';
     const msgEl = document.getElementById('mktScaffoldMsg');
     const r = await api('/api/extensions/scaffold', 'POST', { id, name, module, description });
@@ -515,10 +575,11 @@ async function refreshExtensionMarket({ force = false } = {}) {
   }
 }
 
-async function openExtensionMarket({ tab = 'current', module = '' } = {}) {
+async function openExtensionMarket({ tab = 'current', module = '', highlightId = '' } = {}) {
   marketDrawerOpen = true;
   if (tab) marketTab = tab;
-  if (module) marketFilterMod = module;
+  if (module !== undefined && module !== '') marketFilterMod = module;
+  marketHighlightPluginId = highlightId || '';
   const drawer = document.getElementById('marketDrawer');
   const backdrop = document.getElementById('marketDrawerBackdrop');
   if (drawer) {
@@ -532,8 +593,18 @@ async function openExtensionMarket({ tab = 'current', module = '' } = {}) {
   await refreshExtensionMarket({ force: false });
 }
 
+function openMarketDrawerForPlugin(moduleId, pluginId) {
+  const curMod = marketCurrentModuleId();
+  if (moduleId && moduleId === curMod) {
+    void openExtensionMarket({ tab: 'current', highlightId: pluginId || '' });
+  } else {
+    void openExtensionMarket({ tab: 'all', module: moduleId || '', highlightId: pluginId || '' });
+  }
+}
+
 function closeExtensionMarket() {
   marketDrawerOpen = false;
+  marketHighlightPluginId = '';
   stopMarketProgressPoll();
   const drawer = document.getElementById('marketDrawer');
   const backdrop = document.getElementById('marketDrawerBackdrop');
@@ -547,6 +618,7 @@ function closeExtensionMarket() {
 }
 
 window.openExtensionMarket = openExtensionMarket;
+window.openMarketDrawerForPlugin = openMarketDrawerForPlugin;
 window.closeExtensionMarket = closeExtensionMarket;
 window.refreshExtensionMarket = refreshExtensionMarket;
 window.uninstallMarketExtension = uninstallMarketExtension;
@@ -584,6 +656,7 @@ document.getElementById('marketUpdateAllBtn')?.addEventListener('click', async (
 document.getElementById('marketMainTabs')?.addEventListener('click', (ev) => {
   const btn = ev.target?.closest?.('[data-market-tab]');
   if (!btn) return;
+  marketHighlightPluginId = '';
   marketTab = btn.dataset.marketTab || 'current';
   renderMarketBody();
 });

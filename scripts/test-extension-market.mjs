@@ -71,24 +71,29 @@ function buildMockExtensionFiles({
   ]);
 }
 
-test('extension-modules: 模块归一化、别名映射与兜底到 operations', () => {
-  assert.equal(CONSOLE_MODULES.length >= 13, true);
-  assert.equal(isKnownConsoleModule('overview'), true);
-  assert.equal(isKnownConsoleModule('persona'), true);
-  assert.equal(isKnownConsoleModule('live'), true);
+test('extension-modules: 四大模块归一化、历史胶囊别名映射与兜底到 ops', () => {
+  assert.equal(CONSOLE_MODULES.length, 4);
+  assert.equal(isKnownConsoleModule('daily'), true);
+  assert.equal(isKnownConsoleModule('behavior'), true);
+  assert.equal(isKnownConsoleModule('channels'), true);
+  assert.equal(isKnownConsoleModule('ops'), true);
   assert.equal(isKnownConsoleModule('unknown-cat'), false);
 
-  assert.deepEqual(normalizeExtensionModule('overview').module, 'overview');
-  assert.equal(normalizeExtensionModule('daily-watch').module, 'live');
-  assert.equal(normalizeExtensionModule('roles').module, 'persona');
+  assert.equal(normalizeExtensionModule('daily').module, 'daily');
+  assert.equal(normalizeExtensionModule('overview').module, 'daily');
+  assert.equal(normalizeExtensionModule('daily-watch').module, 'daily');
+  assert.equal(normalizeExtensionModule('roles').module, 'daily');
+  assert.equal(normalizeExtensionModule('slang').module, 'behavior');
+  assert.equal(normalizeExtensionModule('bilibili').module, 'channels');
+  assert.equal(normalizeExtensionModule('operations').module, 'ops');
 
   const fb1 = normalizeExtensionModule('');
   assert.equal(fb1.module, FALLBACK_MODULE_ID);
   assert.equal(fb1.fellBack, true);
 
   const fb2 = normalizeExtensionModule('brand-new-category');
-  assert.equal(fb2.module, 'operations');
-  assert.equal(fb2.moduleLabel, '调试与运维');
+  assert.equal(fb2.module, 'ops');
+  assert.equal(fb2.moduleLabel, '管理与运维');
   assert.equal(fb2.fellBack, true);
 
   assert.deepEqual(normalizeCapabilities(['network', 'unknown', 'network', 'onebot']), ['network', 'onebot']);
@@ -102,7 +107,7 @@ test('extensions-loader: 目录式扩展加载、多文件快照热重载、脚�
     const mgr = createExtensionManager({ extensionsDir: extDir, stateDir });
     await mgr.init();
 
-    // 1. 通过脚手架新建标准目录扩展
+    // 1. 通过脚手架新建标准目录扩展（历史胶囊名 overview 自动归入 daily）
     const sc = await mgr.createScaffold({
       id: 'demo-helper',
       name: '总览演示插件',
@@ -110,7 +115,7 @@ test('extensions-loader: 目录式扩展加载、多文件快照热重载、脚�
       module: 'overview',
     });
     assert.equal(sc.ok, true);
-    assert.equal(sc.module, 'overview');
+    assert.equal(sc.module, 'daily');
     assert.ok(fs.existsSync(path.join(extDir, 'demo-helper', 'extension.json')));
     assert.ok(fs.existsSync(path.join(extDir, 'demo-helper', 'index.mjs')));
     assert.ok(fs.existsSync(path.join(extDir, 'demo-helper', 'README.md')));
@@ -118,8 +123,8 @@ test('extensions-loader: 目录式扩展加载、多文件快照热重载、脚�
 
     const list1 = mgr.list();
     assert.equal(list1.length, 1);
-    assert.equal(list1[0].module, 'overview');
-    assert.equal(list1[0].moduleLabel, '运行总览');
+    assert.equal(list1[0].module, 'daily');
+    assert.equal(list1[0].moduleLabel, '日常工作台');
     assert.equal(list1[0].source, 'local');
     assert.equal(list1[0].isDirectory, true);
 
@@ -315,10 +320,10 @@ test('extension-market: 完整安装、权限确认、升级、撤回提示、�
       retryMs: 10,
     });
 
-    // 1. 列表校验：未知模块兜底归为 operations；手写同名扩展标为 foreign
+    // 1. 列表校验：未知模块兜底归为 ops；手写同名扩展标为 foreign
     const listed = await market.list({ force: true });
     const mysItem = listed.list.find((x) => x.id === 'mystery-tool');
-    assert.equal(mysItem.module, 'operations');
+    assert.equal(mysItem.module, 'ops');
     assert.equal(mysItem.fellBackToOperations, true);
     const handItem = listed.list.find((x) => x.id === 'hand-written');
     assert.equal(handItem.foreign, true);
@@ -337,7 +342,7 @@ test('extension-market: 完整安装、权限确认、升级、撤回提示、�
     // 4. 确认后原子安装并立即可执行命令
     const installed = await market.install('cat-weather', { confirmCapabilities: true });
     assert.equal(installed.ok, true);
-    assert.equal(installed.module, 'persona');
+    assert.equal(installed.module, 'daily');
     assert.ok(fs.existsSync(path.join(extDir, 'cat-weather', SOURCE_FILE)));
     assert.equal((await mgr.runCommand('/cw bj')).reply, 'sunny-v1:bj');
 
@@ -366,7 +371,7 @@ test('extension-market: 完整安装、权限确认、升级、撤回提示、�
     failRemote = true;
     const fbList = await market.list({ force: true });
     assert.equal(fbList.sourceInfo.fallbackUsed, true);
-    assert.equal(fbList.list.length >= 4, true);
+    assert.equal(fbList.list.length >= 24, true);
 
     const localInstall = await market.install('persona-fortune');
     assert.equal(localInstall.ok, true);
@@ -391,7 +396,7 @@ test('extension-market: 完整安装、权限确认、升级、撤回提示、�
     const rList = await callRoute('GET', '/api/extensions/market/list');
     assert.equal(rList.status, 200);
     assert.equal(rList.payload.ok, true);
-    assert.equal(rList.payload.byModuleCounts.persona.installed, 1);
+    assert.equal(rList.payload.byModuleCounts.daily.installed, 1);
 
     const rScaf = await callRoute('POST', '/api/extensions/scaffold', {
       id: 'route-demo',
@@ -400,7 +405,7 @@ test('extension-market: 完整安装、权限确认、升级、撤回提示、�
     });
     assert.equal(rScaf.status, 200);
     assert.equal(rScaf.payload.ok, true);
-    assert.equal(rScaf.payload.module, 'live');
+    assert.equal(rScaf.payload.module, 'daily');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

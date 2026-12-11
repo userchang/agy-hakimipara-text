@@ -5,99 +5,40 @@
  * PR 静态检查器 (scripts/market-check.mjs) 与前端商店面板共用。
  *
  * 规则：
- * - 每个扩展通过 `module` 声明它所属的控制台功能页（如 overview / persona / live 等）；
- * - 若未填写、或填写了当前面板不存在的模块分类，则统一归类并挂载到 `operations`（调试与运维）。
+ * - 插件按左侧面板的四大模块归类：`daily`（日常工作台）、`behavior`（聊天行为）、`channels`（接入与频道）、`ops`（管理与运维）；
+ * - 每个插件对应所属模块中的一个独立功能胶囊；
+ * - 若未填写或填写了未知分类，则统一归类到 `ops`（管理与运维）；历史胶囊级模块名通过别名自动映射到对应模块。
  */
 
-export const FALLBACK_MODULE_ID = 'operations';
+export const FALLBACK_MODULE_ID = 'ops';
 
 export const CONSOLE_MODULES = Object.freeze([
   {
-    id: 'overview',
-    label: '运行总览',
+    id: 'daily',
+    label: '日常工作台',
     group: '日常工作台',
-    description: '总览卡片、快捷工具与状态监控扩展',
+    description: '运行总览、实时围观、猫猫形象、长期记忆及日常效率类插件胶囊',
     featuredInStore: true,
   },
   {
-    id: 'live',
-    label: '实时围观',
-    group: '日常工作台',
-    description: '消息围观、关键词提醒与实时互动扩展（日常围观）',
-    featuredInStore: true,
-  },
-  {
-    id: 'persona',
-    label: '猫猫形象',
-    group: '日常工作台',
-    description: '人设互动、趣味签文、表情与形象扩展',
-    featuredInStore: true,
-  },
-  {
-    id: 'memory',
-    label: '长期记忆',
-    group: '日常工作台',
-    description: '记忆检索、画像整理与笔记扩展',
-  },
-  {
-    id: 'social-v2',
-    label: '发言模式',
+    id: 'behavior',
+    label: '聊天行为',
     group: '聊天行为',
-    description: '群聊触发、节奏策略与互动命令扩展',
+    description: '发言模式、黑话词库、接梗互动与聊天节奏类插件胶囊',
+    featuredInStore: true,
   },
   {
-    id: 'slang',
-    label: '黑话词库',
-    group: '聊天行为',
-    description: '词库采集、热梗解释与审查扩展',
-  },
-  {
-    id: 'onboarding',
-    label: '机器人接入',
+    id: 'channels',
+    label: '接入与频道',
     group: '接入与频道',
-    description: '协议端辅助与接入诊断扩展',
+    description: '机器人接入、群聊白名单、多平台频道与外部订阅桥接类插件胶囊',
+    featuredInStore: true,
   },
   {
-    id: 'sessions',
-    label: '群聊与白名单',
-    group: '接入与频道',
-    description: '群聊管理、会话工具与权限辅助扩展',
-  },
-  {
-    id: 'bilibili',
-    label: 'B站接入',
-    group: '接入与频道',
-    description: 'B站视频、动态与互动扩展',
-  },
-  {
-    id: 'douyin',
-    label: '刷抖音',
-    group: '接入与频道',
-    description: '抖音浏览、兴趣与日报扩展',
-  },
-  {
-    id: 'ncm',
-    label: '网易云接入',
-    group: '接入与频道',
-    description: '网易云一起听、歌词与音乐互动扩展',
-  },
-  {
-    id: 'usage',
-    label: '令牌与花费',
+    id: 'ops',
+    label: '管理与运维',
     group: '管理与运维',
-    description: '用量分析、账单提醒与成本优化扩展',
-  },
-  {
-    id: 'access',
-    label: '访问与安全',
-    group: '管理与运维',
-    description: '访问策略、安全审计与防护扩展',
-  },
-  {
-    id: 'operations',
-    label: '调试与运维',
-    group: '管理与运维',
-    description: '通用工具、诊断命令及其他未归类扩展（默认兜底模块）',
+    description: '令牌与花费、访问与安全、巡检备份、诊断工具及未归类插件胶囊（默认兜底模块）',
     featuredInStore: true,
   },
 ]);
@@ -107,29 +48,48 @@ export const CONSOLE_MODULE_MAP = Object.freeze(
 );
 
 export const MODULE_ALIASES = Object.freeze({
-  'daily-watch': 'live',
-  watch: 'live',
-  observer: 'live',
-  'live-watch': 'live',
-  roles: 'persona',
-  role: 'persona',
-  avatar: 'persona',
-  mem: 'memory',
-  v2: 'social-v2',
-  chat: 'social-v2',
-  whitelist: 'sessions',
-  groups: 'sessions',
-  bili: 'bilibili',
-  dy: 'douyin',
-  music: 'ncm',
-  netease: 'ncm',
-  ops: 'operations',
-  debug: 'operations',
-  maintenance: 'operations',
-  misc: 'operations',
-  other: 'operations',
-  general: 'operations',
-  tool: 'operations',
+  // daily（日常工作台）历史胶囊名与别名
+  overview: 'daily',
+  live: 'daily',
+  persona: 'daily',
+  memory: 'daily',
+  'daily-watch': 'daily',
+  watch: 'daily',
+  observer: 'daily',
+  'live-watch': 'daily',
+  roles: 'daily',
+  role: 'daily',
+  avatar: 'daily',
+  mem: 'daily',
+  // behavior（聊天行为）历史胶囊名与别名
+  'social-v2': 'behavior',
+  'social-v1': 'behavior',
+  slang: 'behavior',
+  v2: 'behavior',
+  chat: 'behavior',
+  // channels（接入与频道）历史胶囊名与别名
+  onboarding: 'channels',
+  sessions: 'channels',
+  bilibili: 'channels',
+  douyin: 'channels',
+  ncm: 'channels',
+  whitelist: 'channels',
+  groups: 'channels',
+  bili: 'channels',
+  dy: 'channels',
+  music: 'channels',
+  netease: 'channels',
+  // ops（管理与运维）历史胶囊名与别名
+  usage: 'ops',
+  access: 'ops',
+  operations: 'ops',
+  reference: 'ops',
+  debug: 'ops',
+  maintenance: 'ops',
+  misc: 'ops',
+  other: 'ops',
+  general: 'ops',
+  tool: 'ops',
 });
 
 export const EXTENSION_CAPABILITIES = Object.freeze({

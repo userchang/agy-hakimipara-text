@@ -1696,7 +1696,8 @@ const LOCK_FILE = path.join(STATE_DIR, 'bridge.lock');
 function consolePortInUse() {
   try {
     const cfg = readJsonSafe(path.join(ROOT, 'config.json'), {});
-    const port = Number(cfg?.consolePort) || 3120;
+    const envPort = Number(process.env.PORT);
+    const port = (Number.isFinite(envPort) && envPort > 0) ? envPort : (Number(cfg?.consolePort) || 3120);
     if (process.platform === 'win32') {
       const out = execFileSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
       return new RegExp(`[:.]${port}\\s+\\S+\\s+LISTENING`, 'i').test(out);
@@ -1711,6 +1712,10 @@ function consolePortInUse() {
 
 function acquireLock() {
   fs.mkdirSync(STATE_DIR, { recursive: true });
+  if (process.env.AISTUDIO_UI_PREVIEW === '1') {
+    try { fs.writeFileSync(LOCK_FILE, String(process.pid), { mode: 0o600 }); } catch {}
+    return;
+  }
   // 原子创建锁文件：把 PID 一次性写入（flag 'wx'），避免“先建空文件再写 PID”的窗口被第二个进程当作过期锁偷走。
   const tryCreate = () => {
     try {
@@ -6899,7 +6904,10 @@ async function main() {
   }
 
   function startConsoleServer() {
-    const port = cfg.consolePort ?? 3100;
+    const isUiPreview = process.env.AISTUDIO_UI_PREVIEW === '1';
+    const envPort = Number(process.env.PORT);
+    const port = (Number.isFinite(envPort) && envPort > 0) ? envPort : (cfg.consolePort ?? 3100);
+    const listenHost = String(process.env.HOST || (isUiPreview ? '0.0.0.0' : '127.0.0.1')).trim() || '127.0.0.1';
     // 控制台鉴权：优先用 config.consoleToken，未配置则自动生成并持久化，不再默认无鉴权。
     // 使用 let 以便控制台内手动修改令牌后热更新。
     const configuredToken = String(cfg.consoleToken ?? '').trim();
@@ -7765,7 +7773,13 @@ async function main() {
         return;
       }
       const isSidecarReq = Boolean(req.__isSidecarPort);
-      const SECURITY_HEADERS = isSidecarReq
+      const SECURITY_HEADERS = isUiPreview
+        ? {
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer',
+          }
+        : isSidecarReq
         ? {
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
@@ -7859,7 +7873,8 @@ async function main() {
       const boundBridgePort = server.address()?.port ?? port;
       const boundPort = isSidecarReq ? (req.socket?.localPort ?? boundBridgePort) : boundBridgePort;
       const allowedHosts = [`127.0.0.1:${boundPort}`, `localhost:${boundPort}`, `[::1]:${boundPort}`];
-      const hostAllowed = allowedHosts.includes(hostHeader.toLowerCase())
+      const hostAllowed = isUiPreview
+        || allowedHosts.includes(hostHeader.toLowerCase())
         || (isSidecarReq && /^agy-hakimipara--cat_studio(?:-\d+)?$/i.test(hostHeader));
       if (!hostAllowed) {
         sendJson({ ok: false, error: `Host 头不被允许（${hostHeader || '缺失'}）：控制台只接受本机回环访问` }, 403);
@@ -7869,7 +7884,19 @@ async function main() {
       // Origin 白名单校验：仅信任客户端插件协议、vscode-webview 与本机精确端口，绝不反射任意外站 Origin。
       const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
       const isTrustedPluginOrigin = /^(?:plugin:\/\/agy-hakimipara(?:--|$|[/:])|vscode-webview:\/\/[a-z0-9._-]+$)/i.test(reqOrigin);
-      const isSelfLocalOrigin = (() => {
+      const isPreviewSameOrigin = (() => {
+        if (!isUiPreview || !reqOrigin || reqOrigin === 'null') return false;
+        try {
+          const u = new URL(reqOrigin);
+          if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+          if (hostHeader && u.host.toLowerCase() === hostHeader.toLowerCase()) return true;
+          const h = u.hostname.toLowerCase();
+          return ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(h) || h.endsWith('.run.app');
+        } catch {
+          return false;
+        }
+      })();
+      const isSelfLocalOrigin = isPreviewSameOrigin || (() => {
         if (!reqOrigin || reqOrigin === 'null') return false;
         try {
           const u = new URL(reqOrigin);
@@ -8045,8 +8072,9 @@ async function main() {
         sidecarShellGet
         || tokenEq(suppliedSidecarToken, runtimeSidecarToken)
       );
+      const previewBrowserAuthOk = isUiPreview && req.headers['x-agent-call'] === undefined && req.headers['x-agent-token'] === undefined;
       const suppliedToken = String(url.searchParams.get('token') ?? req.headers['x-console-token'] ?? '');
-      const tokenMatches = sidecarAuthOk || (() => {
+      const tokenMatches = previewBrowserAuthOk || sidecarAuthOk || (() => {
         if (!consoleToken) return false;
         const a = Buffer.from(suppliedToken, 'utf8');
         const b = Buffer.from(consoleToken, 'utf8');
@@ -8207,14 +8235,14 @@ async function main() {
       // CSRF 防护：所有写操作必须是 application/json，且（若带 Origin）必须来自本机页面。
       // 默认未配 consoleToken 时，这可阻止任意网页用表单/跨站请求触发
       // /api/restart、/api/workspace/reset、/api/role 等破坏性接口。
-      if (req.method !== 'GET') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
         const ctype = String(req.headers['content-type'] ?? '');
         if (!ctype.toLowerCase().includes('application/json')) {
           sendJson({ ok: false, error: '请求必须是 application/json' }, 415);
           return;
         }
         const origin = req.headers['origin'];
-        if (origin && !isSidecarReq && !isTrustedPluginOrigin) {
+        if (origin && !isSidecarReq && !isTrustedPluginOrigin && !isPreviewSameOrigin) {
           let originHost = '';
           try { originHost = new URL(String(origin)).host; } catch {}
           if (![`127.0.0.1:${boundPort}`, `localhost:${boundPort}`, `[::1]:${boundPort}`].includes(originHost)) {
@@ -8307,12 +8335,17 @@ async function main() {
             return;
           }
         }
-        if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+        if ((req.method === 'GET' || req.method === 'HEAD') && (url.pathname === '/' || url.pathname === '/index.html')) {
           const pageHeaders = {
             'content-type': 'text/html; charset=utf-8',
             'cache-control': 'no-cache, no-store, must-revalidate',
             ...SECURITY_HEADERS,
           };
+          if (req.method === 'HEAD') {
+            res.writeHead(200, pageHeaders);
+            res.end();
+            return;
+          }
           try {
             let html = fs.readFileSync(path.join(CODE_ROOT, 'public', 'console.html'), 'utf8');
             const verSuffix = encodeURIComponent(getConsoleAssetVer());
@@ -8536,13 +8569,21 @@ async function main() {
         try { socket.destroy(); } catch {}
       }
     });
-    server.listen(port, '127.0.0.1', () => {
+    server.listen(port, listenHost, () => {
       const actual = server.address()?.port ?? port;
-      log(`本地桥接与反向 WS 网关已启动：http://127.0.0.1:${actual} (反向 WS: ws://127.0.0.1:${actual}${cfg.onebot?.reversePath || '/onebot/v11/ws'})`);
+      log(`本地桥接与反向 WS 网关已启动：http://${listenHost}:${actual} (http://localhost:${actual}, 反向 WS: ws://127.0.0.1:${actual}${cfg.onebot?.reversePath || '/onebot/v11/ws'})`);
     });
+    let previewBindRetried = false;
     server.on('error', (error) => {
       log(`桥接端口服务错误: ${error?.message ?? error}`);
       if (error?.code === 'EADDRINUSE') {
+        if (isUiPreview && !previewBindRetried) {
+          previewBindRetried = true;
+          setTimeout(() => {
+            try { server.listen(port, listenHost); } catch {}
+          }, 500);
+          return;
+        }
         if (process.env.QQ_CAT_SIDECAR_MODE) {
           // 防止宿主异常重启时多个 Sidecar 并发拉起，若确认同端口已是本桥接在服务则直接干净退出，绝不退到随机端口形成双活竞争 OneBot
           const probe = http.get(`http://127.0.0.1:${port}/api/status`, { timeout: 1200 }, (pRes) => {

@@ -15,6 +15,7 @@ import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
 import {
   CONSOLE_MODULES,
   EXTENSION_CAPABILITIES,
+  FALLBACK_MODULE_ID,
   normalizeCapabilities,
   normalizeExtensionModule,
 } from './extension-modules.js';
@@ -474,6 +475,9 @@ export function createExtensionMarket({
       homepage: String(rawEntry.homepage || ''),
       module: modNorm.module,
       moduleLabel: modNorm.moduleLabel,
+      capsuleId: String(rawEntry.capsuleId || ''),
+      capsuleLabel: String(rawEntry.capsuleLabel || rawEntry.name || rawEntry.id),
+      placeholder: Boolean(rawEntry.placeholder),
       rawModule: modNorm.rawModule,
       fellBackToOperations: modNorm.fellBack,
       tags: Array.isArray(rawEntry.tags) ? rawEntry.tags.slice(0, 10) : [],
@@ -559,7 +563,8 @@ export function createExtensionMarket({
       byModuleCounts[mod.id] = { available: 0, installed: 0, updatable: 0, total: 0 };
     }
     for (const item of allItems) {
-      const bucket = byModuleCounts[item.module] || byModuleCounts.operations;
+      const bucket = byModuleCounts[item.module] || byModuleCounts[FALLBACK_MODULE_ID];
+      if (!bucket) continue;
       bucket.total += 1;
       if (item.installed) bucket.installed += 1;
       else if (!item.blocked && !item.foreign) bucket.available += 1;
@@ -590,6 +595,9 @@ export function createExtensionMarket({
   }
 
   function resolvePackageDownloadUrl(loaded, entry) {
+    if (entry.placeholder && !String(entry.path || '').trim()) {
+      throw new Error('该条目为界面测试占位插件，已绑定左侧对应胶囊，无需下载安装包');
+    }
     const pkgPath = String(entry.path || '').trim();
     if (!pkgPath) throw new Error('索引条目缺少安装包路径');
     if (loaded.origin === 'local') {
