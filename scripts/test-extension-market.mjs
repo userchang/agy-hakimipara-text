@@ -103,8 +103,9 @@ test('extensions-loader: 目录式扩展加载、多文件快照热重载、脚�
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-ext-dir-'));
   const extDir = path.join(tmpDir, 'extensions');
   const stateDir = path.join(tmpDir, 'state');
+  let mgr = null;
   try {
-    const mgr = createExtensionManager({ extensionsDir: extDir, stateDir });
+    mgr = createExtensionManager({ extensionsDir: extDir, stateDir });
     await mgr.init();
 
     // 1. 通过脚手架新建标准目录扩展（历史胶囊名 overview 自动归入 daily）
@@ -158,6 +159,7 @@ export default {
     await mgr.reload();
     assert.equal(mgr.list()[0].enabled, true);
   } finally {
+    mgr.close?.();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
@@ -193,8 +195,9 @@ test('extension-market: 完整安装、权限确认、升级、撤回提示、�
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-mkt-'));
   const extDir = path.join(tmpDir, 'extensions');
   const stateDir = path.join(tmpDir, 'state');
+  let mgr = null;
   try {
-    const mgr = createExtensionManager({ extensionsDir: extDir, stateDir });
+    mgr = createExtensionManager({ extensionsDir: extDir, stateDir });
     await mgr.init();
 
     // 预置一个用户自己手写的同名扩展 hand-written
@@ -371,7 +374,7 @@ test('extension-market: 完整安装、权限确认、升级、撤回提示、�
     failRemote = true;
     const fbList = await market.list({ force: true });
     assert.equal(fbList.sourceInfo.fallbackUsed, true);
-    assert.equal(fbList.list.length >= 24, true);
+    assert.equal(fbList.list.length >= 4, true);
 
     const localInstall = await market.install('persona-fortune');
     assert.equal(localInstall.ok, true);
@@ -407,6 +410,7 @@ test('extension-market: 完整安装、权限确认、升级、撤回提示、�
     assert.equal(rScaf.payload.ok, true);
     assert.equal(rScaf.payload.module, 'daily');
   } finally {
+    mgr.close?.();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

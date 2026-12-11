@@ -25,8 +25,8 @@ import { proxyAwareFetch } from './system-proxy.js';
 export const MARKET_SCHEMA_VERSION = 1;
 export const EXTENSION_API_VERSION = 1;
 export const SOURCE_FILE = MARKET_SOURCE_FILE;
-export const DEFAULT_GITHUB_REGISTRY_URL = 'https://raw.githubusercontent.com/LeisureLake/agy-hakimipara-mods/registry/index.json';
-export const DEFAULT_GITEE_REGISTRY_URL = 'https://raw.giteeusercontent.com/LeisureLake/agy-hakimipara-mods/raw/registry/index.json';
+export const DEFAULT_GITHUB_REGISTRY_URL = 'https://raw.githubusercontent.com/userchang/agy-hakimipara-mods/registry/index.json';
+export const DEFAULT_GITEE_REGISTRY_URL = 'https://raw.giteeusercontent.com/userchang/agy-hakimipara-mods/raw/registry/index.json';
 export const ID_RE = /^[a-z][a-z0-9-]{1,39}$/;
 export const VALID_SOURCE_MODES = Object.freeze(['auto', 'local', 'github', 'gitee', 'custom']);
 

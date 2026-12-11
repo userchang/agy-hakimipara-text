@@ -11,6 +11,7 @@ import { getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media
 import { truncateText } from '../md-to-plain.js';
 import { extractVideoStoryboardGrid, prepareNativeAudioFile, prepareNativeVideoFile } from '../native-media.js';
 import { SENSITIVE_RE } from '../sensitive.js';
+import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
 import {
   buildSlangContext,
   createSlangEntry,
@@ -236,9 +237,15 @@ export function createSocialV2MediaRoutes(ctx) {
         return true;
       }
       if (ctx.shouldBlockSilentReply(canonicalKey)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return true; }
-      if (caption && SENSITIVE_RE.test(caption)) {
-        sendJson({ ok: false, error: '安全审计拦截：配文包含疑似敏感凭据，已拒绝发送' }, 403);
-        return true;
+      if (caption) {
+        const capGuard = evaluateReplyGuard(caption, {
+          shouldAudit: ctx.shouldAuditKey ? ctx.shouldAuditKey(canonicalKey) : true,
+          hasKnownTokenFragment: ctx.hasKnownTokenFragment,
+        });
+        if (!capGuard.allowed || SENSITIVE_RE.test(caption)) {
+          sendJson({ ok: false, error: `安全审计拦截：配文包含疑似敏感凭据或违规内容（${capGuard.reason || 'sensitive_pattern'}），已拒绝发送` }, 403);
+          return true;
+        }
       }
       const st = ctx.getSocialV2State(canonicalKey);
       const hasWebAt = body.atUserId !== undefined && body.atUserId !== null && String(body.atUserId).trim() !== '';
@@ -2310,7 +2317,11 @@ export function createSocialV2MediaRoutes(ctx) {
       const sendCfg = ctx.cfg.socialV2?.send ?? {};
       const maxChars = Math.max(1, Number(sendCfg.maxMessageChars) || 500);
       if (message.length > maxChars) { sendJson({ ok: false, error: `单条消息不能超过 ${maxChars} 字` }, 400); return true; }
-      if (SENSITIVE_RE.test(message)) { sendJson({ ok: false, error: '消息含敏感信息，已阻止发送' }, 403); return true; }
+      const msgGuard = evaluateReplyGuard(message, {
+        shouldAudit: ctx.shouldAuditKey ? ctx.shouldAuditKey(key) : true,
+        hasKnownTokenFragment: ctx.hasKnownTokenFragment,
+      });
+      if (!msgGuard.allowed || SENSITIVE_RE.test(message)) { sendJson({ ok: false, error: '消息含敏感信息或内部协议泄露，已阻止发送' }, 403); return true; }
       // st/now 必须声明在 try **之外**：下面的 catch 要用它们回滚预占的发送额度。
       // 写在 try 里时 catch 拿到的是块作用域外的名字 ⇒ ReferenceError（send-burst
       // 曾整段踩过同型问题，见体检报告 #1 / R2）。后果不是"少一行日志"，而是

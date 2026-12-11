@@ -141,12 +141,18 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
     ['src', 'codex-imagegen.js'],
     ['src', 'mcp-onebot-safe.js'],
     ['src', 'mcp-console-app.js'],
+    ['src', 'extension-modules.js'],
+    ['src', 'extension-market.js'],
     ['sidecars', 'cat_studio', 'main.mjs'],
     ['public', 'console.html'],
     ['public', 'views', 'core.js'],
     ['public', 'views', 'router.js'],
     ['public', 'views', 'memory.js'],
+    ['public', 'views', 'market.js'],
+    ['public', 'views', 'sidebar-nav-logic.js'],
+    ['public', 'views', 'sidebar-nav.js'],
     ['public', 'views', 'liquid-glass.js'],
+    ['market-catalog', 'index.json'],
     ['node_modules', '@modelcontextprotocol', 'sdk', 'package.json'],
     ['node_modules', 'zod', 'package.json'],
   ];
@@ -232,9 +238,17 @@ async function hotReloadInstalledRuntime(dstDir, dataDir) {
     }
   } catch {}
 
-  // 2. 通知正在运行的 Antigravity 客户端热刷新后台 MCP 服务
+  // 2. 自动为已安装插件目录与用户级 mcp_config.json 补齐 QQ_MCP_HOST=client-ls，并通知运行中的客户端热刷新 MCP 服务
   try {
-    const { discoverClientLanguageServer, callClientLsRpc } = await import('../src/client-ls-runner.js');
+    const {
+      discoverClientLanguageServer,
+      callClientLsRpc,
+      ensureClientLsSlimMcpConfigSynced,
+    } = await import('../src/client-ls-runner.js');
+    const syncRes = ensureClientLsSlimMcpConfigSynced({ pluginDirs: [dstDir] });
+    if (syncRes.patchedPaths.length > 0) {
+      console.log(`  极速配置迁移  : 已自动补齐 ${syncRes.patchedPaths.length} 处 mcp_config.json 的 QQ_MCP_HOST=client-ls`);
+    }
     const ep = await discoverClientLanguageServer({ force: true });
     if (ep) {
       await Promise.allSettled([

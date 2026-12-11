@@ -963,7 +963,7 @@ await test('MCP Global/Aux-Pane App single-file HTML bundle & stateless Sidecar 
 });
 
 await test('Self-updater offline checkPluginUpdate & performOnlineUpdate staging sync', async () => {
-  assert.equal(resolveRepoSlug(ROOT), 'LeisureLake/agy-hakimipara');
+  assert.equal(resolveRepoSlug(ROOT), 'userchang/agy-hakimipara-text');
 
   const tmpUpd = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-cat-updater-test-'));
   try {

@@ -1,16 +1,16 @@
 {
   "name": "agy-hakimipara",
-  "version": "3.1.6",
+  "version": "3.2.0",
   "author": "Bilibili 陆嘉静",
   "private": false,
   "license": "PolyForm-Noncommercial-1.0.0",
-  "homepage": "https://github.com/LeisureLake/agy-hakimipara",
+  "homepage": "https://github.com/userchang/agy-hakimipara-text",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/LeisureLake/agy-hakimipara.git"
+    "url": "git+https://github.com/userchang/agy-hakimipara-text.git"
   },
   "bugs": {
-    "url": "https://github.com/LeisureLake/agy-hakimipara/issues"
+    "url": "https://github.com/userchang/agy-hakimipara-text/issues"
   },
   "description": "AGY哈基米控制台 (HAKIMI☆PARA)：在 Google Antigravity 客户端里养一只会看图、斗图、画图、潜水的哈基米伙伴 —— 原生免 CLI 内嵌面板，支持接入 NapCat / OpenQQ / SnowLuma / LLOneBot / Lagrange 等任意标准 OneBot v11 机器人。",
   "keywords": [
@@ -32,9 +32,6 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "dev": "PORT=3000 HOST=0.0.0.0 AISTUDIO_UI_PREVIEW=1 node src/bridge.js",
-    "build": "node scripts/syntax-check.mjs",
-    "lint": "node scripts/syntax-check.mjs",
     "start": "node src/bridge.js",
     "console": "node scripts/open-console.mjs",
     "install:plugin": "node scripts/install-local.mjs",
@@ -42,7 +39,7 @@
     "update": "node scripts/update-plugin.mjs",
     "update:check": "node scripts/update-plugin.mjs --check",
     "set-datadir": "node scripts/set-datadir.mjs",
-    "test": "node scripts/test-onebot-client.mjs && node scripts/test-wechat-bridge.mjs && node scripts/test-trpg-dice.mjs && node scripts/test-fact-check.mjs && node scripts/test-agy-client.mjs && node scripts/test-md-to-plain.mjs && node scripts/test-v2-wait.mjs && node scripts/test-qq-model-view.mjs && node scripts/test-forward.mjs && node scripts/test-role-card.mjs && node scripts/test-token-usage.mjs && node scripts/test-bili-client.mjs && node scripts/test-douyin.mjs && node scripts/test-affection-system.mjs && node scripts/test-companion-state.mjs && node scripts/test-group-style-and-rrf.mjs && node scripts/test-tts-engine.mjs && node scripts/test-onebot-launcher.mjs && node scripts/test-shared-memory.mjs && node scripts/test-bm25-and-cards.mjs && node scripts/test-generic-adapter.mjs && node scripts/test-first-batch.mjs && node scripts/test-second-batch.mjs && node scripts/test-extension-market.mjs",
+    "test": "node scripts/test-onebot-client.mjs && node scripts/test-wechat-bridge.mjs && node scripts/test-trpg-dice.mjs && node scripts/test-fact-check.mjs && node scripts/test-agy-client.mjs && node scripts/test-md-to-plain.mjs && node scripts/test-v2-wait.mjs && node scripts/test-qq-model-view.mjs && node scripts/test-forward.mjs && node scripts/test-role-card.mjs && node scripts/test-token-usage.mjs && node scripts/test-bili-client.mjs && node scripts/test-douyin.mjs && node scripts/test-affection-system.mjs && node scripts/test-companion-state.mjs && node scripts/test-group-style-and-rrf.mjs && node scripts/test-tts-engine.mjs && node scripts/test-onebot-launcher.mjs && node scripts/test-shared-memory.mjs && node scripts/test-bm25-and-cards.mjs && node scripts/test-generic-adapter.mjs && node scripts/test-first-batch.mjs && node scripts/test-second-batch.mjs && node scripts/test-v2-hybrid-architecture.mjs && node scripts/test-stepwise-optimizations.mjs && node scripts/test-client-ls-speedup-batch1.mjs && node scripts/test-client-ls-speedup-batch2.mjs && node scripts/test-client-ls-speedup-batch3.mjs && node scripts/test-client-ls-speedup-batch4.mjs && node scripts/test-extension-market.mjs && node scripts/test-sidebar-nav.mjs",
     "market:check": "node scripts/market-check.mjs",
     "market:pack": "node scripts/market-pack.mjs",
     "market:catalog": "node scripts/market-catalog.mjs",

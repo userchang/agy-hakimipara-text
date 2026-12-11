@@ -8,6 +8,7 @@ import vm from 'node:vm';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { test } from 'node:test';
+import { readBridgeSourceTree } from './helpers/read-bridge-source.mjs';
 import { applySystemProxyToEnv, normalizeBodyWithContentType, parseWindowsProxyServer, proxyAwareFetch, shouldBypassProxy } from '../src/system-proxy.js';
 import { createBotPermissionsManager } from '../src/bot-permissions.js';
 import { createSilenceJudge } from '../src/silence-judge.js';
@@ -735,7 +736,7 @@ test('web-image-search: Bing 图片 HTML 解析、去重过滤非 HTTP 链接与
 });
 
 test('live-inject & v2 non-standard prompts: inject target key, token header and role identity', () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const sessionsLiveSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'sessions-and-live.js'), 'utf8');
   assert.match(bridgeSrc, /function buildV2TargetTokenHeader\(key, agentToken\)/);
   assert.match(bridgeSrc, /【目标会话】\$\{key\}\\n【会话令牌】\$\{agentToken\}/);
@@ -766,7 +767,7 @@ test('live-inject & v2 non-standard prompts: inject target key, token header and
 });
 
 test('sessions & live API & UI: resolves group/contact display names with disk cache and fallback layout', () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const sessionsLiveSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'sessions-and-live.js'), 'utf8');
   assert.match(bridgeSrc, /CONTACTS_CACHE_FILE = path\.join\(STATE_DIR, 'contacts-cache\.json'\)/);
   assert.match(bridgeSrc, /function applyContactsSnapshot\(/);
@@ -1490,7 +1491,7 @@ test('bridge & mcp-onebot-safe: QQ 音视频段提取、端点鉴权与 MCP 工�
   assert.match(mcpSrc, /'qq_get_message_audio'/);
   assert.match(mcpSrc, /\/api\/images\/audio\?/);
 
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const safeFetchSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'safe-fetch.js'), 'utf8');
   const mediaPipelineSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge', 'media-pipeline.js'), 'utf8');
   const socialMediaSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'social-v2-media.js'), 'utf8');
@@ -1522,7 +1523,7 @@ test('semantic-aux defaults: no retired gemini-3.8-flash-low fallback remains ac
 });
 
 test('roleForWake rotation handover & qq_get_prompt sectioning prevent role card loss', async () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const roleIdx = bridgeSrc.indexOf('function roleForWake(key,');
   assert.ok(roleIdx > 0);
   const roleSlice = bridgeSrc.slice(roleIdx, roleIdx + 2700);
@@ -1606,7 +1607,7 @@ test('roleForWake rotation handover & qq_get_prompt sectioning prevent role card
 });
 
 test('appendMemoryV2 & voice self-record: no misplaced incoming recordEvent causing ReferenceError', () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const appendMemIdx = bridgeSrc.indexOf('function appendMemoryV2(');
   const appendMemEnd = bridgeSrc.indexOf('loadSocialV2State();', appendMemIdx);
   assert.ok(appendMemIdx > 0 && appendMemEnd > appendMemIdx);
@@ -2157,7 +2158,7 @@ test('media-pipeline imports & helpers: bridge.js and social-v2-media.js import 
 });
 
 test('sticker sub_type: 1, sendProbability gate & config clamping', async () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const extractFnSlice = (startMarker, endMarker) => {
     const start = bridgeSrc.indexOf(startMarker);
     const end = bridgeSrc.indexOf(endMarker, start);
@@ -2394,7 +2395,7 @@ test('sticker includeBuiltinStickers toggle & anti-Matthew rotation sampling', (
 });
 
 test('socialV2 prompt hints: global & per-session participationHintEnabled / proactiveHintEnabled overrides', async () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /adminOnlyV2Paths\s*=\s*\[[^\]]*'\/api\/socialV2\/session-hints'/);
 
   const startIdx = bridgeSrc.indexOf('function normalizeSessionHintOverrideEntry(');
@@ -2566,7 +2567,7 @@ test('socialV2 prompt hints: global & per-session participationHintEnabled / pro
 });
 
 test('loadConfig(): loads bilibili, updater, sharedMemory, genericChannel, companion, groupStyle without dropping on restart', () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const startIdx = bridgeSrc.indexOf('function loadConfig() {');
   const endIdx = bridgeSrc.indexOf('return cfg;\n}', startIdx);
   const altEndIdx = endIdx > 0 ? endIdx : bridgeSrc.indexOf('return cfg;\r\n}', startIdx);
@@ -2594,7 +2595,7 @@ test('loadConfig(): loads bilibili, updater, sharedMemory, genericChannel, compa
 });
 
 test('socialV2 custom preset: save, apply, preserve across config saves & adminOnly guard', async () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /adminOnlyV2Paths\s*=\s*\[[^\]]*'\/api\/socialV2\/custom-preset'/);
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-custom-preset-'));
@@ -4297,7 +4298,7 @@ test('fault-injection & security regressions: Bili role isolation, collected sti
 
 test('A3 bridge forward fallback: aborts split resend on timeout/disconnect/reconfigure, falls back only on unsent/unsupported', async () => {
   const { OneBotApiError } = await import('../src/onebot-client.js');
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const start = bridgeSrc.indexOf('function canFallbackAfterForwardError(');
   const end = bridgeSrc.indexOf('function sendToQQ(', start);
   assert.ok(start > 0 && end > start, 'bridge.js 应包含 canFallbackAfterForwardError 与 trySendGroupForward');
@@ -4460,7 +4461,7 @@ test('A4: sticker ownership persists before delayed sync, isolates local duplica
       noteScope: 'global',
     });
     assert.equal(getStickerPrivacyScope(existingGlobalSticker), 'global');
-    const bridgeSrcForA4 = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrcForA4 = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrcForA4, /existingScope === 'global' \|\| !noteScopeVisible\(existingScope, key\)/, 'collectStickerV2 命中已有全局图时必须改存本会话私有副本，保持原全局条目不被隐藏');
 
     // 4) 本地降级去重（bridge.js collectStickerV2 逻辑）：群A与群B按 scope 隔离 dedupPool
@@ -4728,7 +4729,7 @@ test('B2: Bili outbound rejects live tokens/fragments (QQ, Bili, console, deskto
   assert.equal(sentCount, 1);
 
   // bridge.js CLI 绑定态唤醒提示词不得写入明文 token
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /function isCliProcessIdentityBound\(/);
   assert.match(bridgeSrc, /rememberAgentToken\(key,\s*tok\)/, 'getBiliSessionToken 必须注册进 KNOWN_AGENT_TOKENS');
   assert.match(bridgeSrc, /EXTRA_PROTECTED_TOKENS/, 'bridge.js 必须登记 consoleToken 与 desktopOwnerToken 参与脱敏与外发审计');
@@ -4857,7 +4858,7 @@ test('B6: queued reminder cancelled/paused before execution skips via beforeDisp
     assert.equal(skippedPaused.skipped, true);
     assert.equal(promptCount, 0);
 
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrc, /beforeDispatch:\s*\(\)\s*=>/);
     assert.match(bridgeSrc, /if\s*\(typeof opts\.beforeDispatch === 'function' && opts\.beforeDispatch\(\) === false\)/);
   } finally {
@@ -4945,7 +4946,7 @@ test('B8: fact_check_auto skips merge delay, outranks keyword/question, and roll
   assert.equal(shouldApplyMessageMerge('fact_check'), false);
   assert.equal(shouldApplyMessageMerge('fact_check_auto'), false, 'fact_check_auto 必须跳过消息合并延迟');
 
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /fact_check_auto:\s*90\b/, 'WAKE_PRIORITY 应包含 fact_check_auto 且高于 question/keyword');
   assert.match(bridgeSrc, /isDirectedWakeReason[\s\S]{0,120}'fact_check_auto'/);
   assert.match(bridgeSrc, /rollbackFactCheckAutoCooldown\(key,\s*reason\)/);
@@ -4983,7 +4984,7 @@ test('B8: fact_check_auto skips merge delay, outranks keyword/question, and roll
 });
 
 test('Astra #2: whole-batch send aborts remaining parts on epoch switch & late login/status writebacks do not clobber B', async () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const guardIdx = bridgeSrc.indexOf('function captureSendGuard(');
   const guardEnd = bridgeSrc.indexOf('\n  async function sendAgentCommand(', guardIdx);
   const guardFallbackEnd = guardEnd > guardIdx ? guardEnd : bridgeSrc.indexOf('\n  function ', guardIdx + 30);
@@ -5094,7 +5095,7 @@ test('Astra #2: whole-batch send aborts remaining parts on epoch switch & late l
 test('Astra #5: agy-cli & auto->agy-cli omit plaintext token from actual dispatched model prompts while keeping MCP env token', async () => {
   const { EventEmitter } = await import('node:events');
   const { PassThrough } = await import('node:stream');
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const cliStart = bridgeSrc.indexOf('function isCliProcessIdentityBound(');
   const cliEnd = bridgeSrc.indexOf('async function triggerBiliRoamShare(', cliStart);
   const wakeStart = bridgeSrc.indexOf('async function dispatchBiliWakePrompt(');
@@ -5215,7 +5216,7 @@ test('Astra #5: agy-cli & auto->agy-cli omit plaintext token from actual dispatc
 
 test('Astra #7: queued reminder rechecks reminders switch & skipping reminder preserves pendingWakeKeys of normal wake', async () => {
   const { createReminderStore } = await import('../src/reminders.js');
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const trigStart = bridgeSrc.indexOf('async function triggerReminderNow(');
   const pollStart = bridgeSrc.indexOf('async function runReminderPollTick(');
   const pollEnd = bridgeSrc.indexOf('function scheduleReminderWatch(', pollStart);
@@ -5391,7 +5392,7 @@ test('Astra #8: image quota handles generation timeout vs real QQ timeout vs cro
 });
 
 test('Astra #9: fact_check_auto rolls back cooldown on merge loss/busy replacement, and cached fast reply preserves new arrivals', async () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const cdStart = bridgeSrc.indexOf('const factCheckAutoCooldown = new Map();');
   const cdEnd = bridgeSrc.indexOf('const botPermissions =', cdStart);
   const wkStart = bridgeSrc.indexOf('const WAKE_PRIORITY = {');
@@ -5751,7 +5752,7 @@ test('Issue #13: UTF-16 surrogate-safe truncation in bridge/bm25 + EPIPE & EADDR
   assert.equal(toWellFormedString(`abc\ud83edef`), 'abc\ufffddef');
 
   // 2) 验证真实 bridge.js buildCarryoverDigestV2 对含边界 emoji 历史消息安全截断
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const dgStart = bridgeSrc.indexOf('function buildCarryoverDigestV2(');
   const dgEnd = bridgeSrc.indexOf('function buildWakePromptV2(', dgStart);
   assert.ok(dgStart > 0 && dgEnd > dgStart);
@@ -5787,7 +5788,7 @@ test('contacts-filter & memory-v2: filter QQ virtual device entries and allow de
   assert.equal(isVirtualSystemFriend({ user_id: 2113929217, nickname: '自定义', remark: '备注' }), true);
   assert.equal(isVirtualSystemFriend({ user_id: '2113929218' }), true);
   assert.equal(isVirtualSystemFriend({ user_id: '2113929219' }), true);
-  const bridgeSrcForAvatar = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrcForAvatar = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrcForAvatar, /if \(isVirtualSystemUid\(uid\)\)/);
 
   const rawFriends = [
@@ -6162,7 +6163,7 @@ test('kaomoji-lib & persona stickers tab migration: kaomoji gate/strip/config pe
 });
 
 test('speakVoiceV2: 30s duplicate-text dedup & full throughSeq mark-read accounting', async () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const start = bridgeSrc.indexOf('  const recentSpeakDedup = new Map();');
   const end = bridgeSrc.indexOf('\n  function cleanTextForTtsFallback(', start);
   assert.ok(start > 0 && end > start, 'bridge.js 应包含 speakVoiceV2 与 recentSpeakDedup');
@@ -7063,7 +7064,7 @@ test('batch-1 bugfixes: launcher persistence, send-burst kaomoji, desktop shared
     assert.equal(normUsage.outputTokens, 200);
 
     // 6. bridge.js 核心逻辑回归断言
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrc, /if\s*\(\s*sub\s*===\s*'lift_ban'\s*\|\|\s*\(\s*sub\s*!==\s*'ban'\s*&&\s*duration\s*<=\s*0\s*\)\s*\)/, '全员禁言 duration=-1 不得误入解禁分支');
     assert.match(bridgeSrc, /scheduleProactiveCheckV2\(convKey\('private',\s*cfg\.ownerQQ,\s*'qq'\)\)/, '管理员主动私聊应使用带平台前缀 key');
     assert.match(bridgeSrc, /const privTarget = convKey\('private',\s*event\.user_id,\s*incomingChannel\)/, 'TRPG 暗骰应使用与消息通道一致的带平台前缀 key');
@@ -7266,7 +7267,7 @@ test('chineseThinkingEnabled: 默认开启、配置持久化与前端/提示词�
     assert.equal(cfgObj.socialV2.wake.chineseThinkingEnabled, true);
     assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).socialV2.wake.chineseThinkingEnabled, true);
 
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
     const v2JsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'social-v2.js'), 'utf8');
     assert.match(bridgeSrc, /chineseThinkingEnabled:\s*true/);
@@ -7308,7 +7309,7 @@ test('batch-3 slang autoConfirm & performance optimizations: ledger hysteresis, 
     assert.equal(adminCfg.slang.autoConfirm, true);
     assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).slang.autoConfirm, true);
 
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
     const obSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'onboarding.js'), 'utf8');
     const slangJsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'slang-security.js'), 'utf8');
@@ -7957,7 +7958,7 @@ test('per-group sessionWakeOverrides: 分群仅@唤醒持久化、全局配置�
     assert.equal('qq:group:777' in (persistedAfter.socialV2?.wake?.sessionWakeOverrides || {}), false);
 
     // 5. 静态源码接线断言：bridge 拦截主动冒泡 + 前端存在选择器与状态同步
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     const consoleHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
     const sessionsJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'sessions.js'), 'utf8');
     assert.match(bridgeSrc, /resolveSessionWakeOverrideV2\(key\)\?\.proactiveDisabled/);
@@ -8104,7 +8105,7 @@ test('hot-update MCP race fix, live watch liquid slider & overflow polish, priva
   const html = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
   const liveJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'live.js'), 'utf8');
   const sessionsJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'sessions.js'), 'utf8');
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.ok(lgJs.includes(':not(.live-tools-summary)'));
   assert.match(css, /\.live-timeline\s*\{[\s\S]*?overflow-x:\s*hidden/);
   assert.match(css, /\.live-turn\s*\{[\s\S]*?flex:\s*0\s+0\s+auto/);
@@ -8428,7 +8429,7 @@ test('security P0 batch (P0-1 ~ P0-6): 全量钩子、会话隔离、防隐式�
     const dListSlice = mcpSrc.slice(mcpSrc.indexOf("'desktop_hakimi_memory_list'"), mcpSrc.indexOf("'desktop_hakimi_memory_add'"));
     assert.match(dListSlice, /desktopOwnerHeaders\(\)/);
 
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrc, /if \(activeSemanticAuxTurns > 0\) return true;/);
     assert.equal(bridgeSrc.includes('if (sid === slangLearnerSessionId) continue;'), false);
     assert.match(bridgeSrc, /biliRuntime\.activeTurns\.clear\(\);/);
@@ -8575,7 +8576,7 @@ test('security P1 batch-1: 跨平台前缀闭环、client-guard主人兼容、B�
     assert.match(mediaSrc, /一代 chat\/reserved 模式禁止通过按需接口读取/);
     const hostSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-host-server.js'), 'utf8');
     assert.equal(hostSrc.includes('3100'), false);
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrc, /msgHook\?\.blocked \|\| msgHook\?\.block/);
     assert.match(bridgeSrc, /guardSt\.wakeConfig = defaultWakeConfigV2\(key\)/);
 
@@ -8655,7 +8656,7 @@ test('security P1 batch-2: state-acl/native-media异步/onebot断连清理/日�
     const awaitRacePos = sseSrc.indexOf('await Promise.race', ssePos);
     assert.ok(reqClosePos > ssePos && reqClosePos < awaitRacePos, 'SSE close 监听必须在 await Promise.race 之前绑定');
 
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrc, /if \(res\.headersSent \|\| res\.writableEnded \|\| res\.destroyed\) return;/);
 
     // P1-21: win-uia.ps1 修复类名与函数名 + bridge.mjs 临时图清理与缓存上限
@@ -8755,7 +8756,7 @@ test('security P2 batch (P2-1 ~ P2-11): 架构迁移/缓存淘汰/解压限制/�
   assert.match(agySrc, /this\._warmPool\.size > this\.maxWarmProcesses/);
 
   // P2-4 & P2-9: forgetConversationCaches 与 413 Connection: close & extensions-and-stickers 纯对象校验
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /genericWakeCounter\.delete\(key\)/);
   assert.match(bridgeSrc, /res\.setHeader\('Connection', 'close'\)/);
   const extStickersSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'extensions-and-stickers.js'), 'utf8');
@@ -8974,7 +8975,7 @@ test('async image-generator subagent wait loop: 首轮进入 IDLE 不提前退�
     assert.ok(seenTools.includes('call_mcp_tool'), '应等待子代理唤醒后捕获 qq_send_generated_image 调用');
 
     // 验证提示词强约束与 live.js 状态文案
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrc, /绝对不能只口头回复“画好了”而不发图/);
     const liveSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'live.js'), 'utf8');
     assert.match(liveSrc, /已画图但未发送图片/);
@@ -9102,7 +9103,7 @@ test('wechat 3.9.12 real-world fixes: @唤醒/分级收图/精确排除窗口/�
     assert.match(psSrc, /allWxPids\.Count -eq 1 -and \$mainWinsAll\.Count -eq 1/);
     assert.match(psSrc, /\$submitWxInput\s*=\s*\{[\s\S]{0,1200}TryGetValue\(\)[\s\S]{0,400}Invoke-WxSendKeys -keys '\{ENTER\}'/);
     assert.match(psSrc, /提交发送后输入框仍未清空/);
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrc, /function getSelfNickCandidates/);
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
@@ -9148,7 +9149,7 @@ test('steal-meme boost: 偷图优先槽位、[偷来的图]标注与未读图片
   assert.match(hintText, /qq_collect_sticker/);
   assert.match(hintText, /\[偷来的图\]/);
 
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /【偷图小提醒】/);
 });
 
@@ -9312,7 +9313,7 @@ test('v3.0.9 hotfix regressions: agy-client createHash, state-acl path import & 
 });
 
 test('v3.0.10 regressions: private preSleepWait bypass, send-message throughSeq advance, groupStyle multi-platform & resolveBoundKey', () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const coreSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'social-v2-core.js'), 'utf8');
   const mediaSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'social-v2-media.js'), 'utf8');
   const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
@@ -9587,7 +9588,7 @@ test('agy-image-studio openai-compat models probe: 读取 /v1/models、生图模
 });
 
 test('issue #16 分群冒泡：只调度选中的白名单群、管理员私聊独立、逐群保存与白名单联动清理', async () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const from = bridgeSrc.indexOf('  function isGroupInProactiveSelection(');
   const syncEnd = bridgeSrc.indexOf('\n  function getOwnerProactiveSchedule(', from);
   const schedFrom = bridgeSrc.indexOf('  function scheduleProactiveCheckV2(', syncEnd);
@@ -9797,7 +9798,7 @@ test('issue #17 热更新 MCP 刷新顺序、agentTokenOk 裸 key 解析与私�
   const racePos = usageSrc.indexOf('Promise.race([');
   assert.ok(racePos > 0 && exitPos > racePos, 'process.exit(0) 必须在 await Promise.race([refreshMcp(), ...]) 之后执行');
 
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /const agentTokenOk = \(key, token\) => \{[\s\S]{0,400}resolveSessionPlatform\(key\)/);
   assert.match(bridgeSrc, /looksLikeInternalSummary[\s\S]{0,300}发送失败[\s\S]{0,200}agent\\s\*token/);
 
@@ -9827,7 +9828,7 @@ test('open-browser windows launcher: 读取系统默认浏览器可执行文件�
 });
 
 test('at_only 仅@唤醒群严禁被 replyCheck、trpg_crit 与基米求真 autoSniff 绕过', () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /function scheduleReplyCheckV2\(key\) \{[\s\S]{0,220}resolveSessionWakeOverrideV2\(key\)\?\.preset === 'at_only'/);
   assert.match(bridgeSrc, /if \(trpgCritEvent && !\(kind === 'group' && resolveSessionWakeOverrideV2\(key\)\?\.preset === 'at_only'\)\)/);
   assert.match(bridgeSrc, /isAtOnlyForFc[\s\S]{0,260}autoSniff:\s*false/);
@@ -9845,7 +9846,7 @@ test('slang-learner & runSlangResearch: 单字符噪音过滤、轻量化研究�
   assert.equal(parsedRes.length, 1);
   assert.equal(parsedRes[0].confirmed, true);
 
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const rsIdx = bridgeSrc.indexOf('async function runSlangResearch(candidates)');
   assert.ok(rsIdx > 0);
   const block = bridgeSrc.slice(rsIdx, rsIdx + 4600);
@@ -9978,7 +9979,7 @@ test('agy-image-studio outfit extraction: 扒衣提示词、上传/库内提取�
 test('preSleep 结束前蹲守卡片内置时长调节 (0.5~30分钟)、即时保存与亚分钟提示词兼容', () => {
   const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
   const v2JsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'social-v2.js'), 'utf8');
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(htmlSrc, /id="v2PreSleepExtraWrap"/);
   assert.match(htmlSrc, /id="v2PreSleepWaitCardMin"/);
   assert.match(htmlSrc, /id="v2PreSleepWaitCardHint"/);
@@ -10085,10 +10086,12 @@ test('semantic-aux 默认 local-hash 向量 + 即时测试表单覆盖 + no_inje
   }
 });
 
-test('mcp-console-app 原地重载新版界面：qq_cat_get_console_html 工具、__catMcpReloadInPlace 注入与 core.js 提示条按钮', () => {
+test('mcp-console-app 原地重载新版界面：qq_cat_get_console_html 工具、__catMcpReloadInPlace 注入、updater-shared 热更直调与同上下文二次重载无词法冲突', async () => {
   const html = buildMcpConsoleHtml();
   assert.match(html, /window\.__catMcpReloadInPlace\s*=\s*function/);
   assert.match(html, /qq_cat_get_console_html/);
+  assert.match(html, /reusingConnectedApp/);
+  assert.doesNotMatch(html, /app\.close\(\)/, '原地重载严禁调用 app.close() 断开宿主 MCP postMessage 会话');
 
   const appSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-console-app.js'), 'utf8');
   assert.match(appSrc, /'qq_cat_get_console_html'/);
@@ -10097,6 +10100,159 @@ test('mcp-console-app 原地重载新版界面：qq_cat_get_console_html 工具�
   const coreSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'core.js'), 'utf8');
   assert.match(coreSrc, /id\s*=\s*'catUiReloadInPlaceBtn'/);
   assert.match(coreSrc, /__catMcpReloadInPlace/);
+
+  const updaterSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'updater-shared.js'), 'utf8');
+  const reloadInPlaceIdx = updaterSrc.indexOf('window.__catMcpReloadInPlace');
+  const locReplaceIdx = updaterSrc.indexOf('window.location.replace');
+  const locReloadIdx = updaterSrc.indexOf('window.location.reload');
+  assert.ok(reloadInPlaceIdx > 0, 'updater-shared.js 应在热更新完成后检测并调用 window.__catMcpReloadInPlace');
+  assert.ok(reloadInPlaceIdx < locReplaceIdx && reloadInPlaceIdx < locReloadIdx, '__catMcpReloadInPlace 分支必须优先于 window.location.replace / reload');
+
+  // 在同一个 V8 vm.Context 中模拟完整的初始加载 + window.__catMcpReloadInPlace() 二次 document.write 原地热重载：
+  // 1) 验证全部 4 段内联脚本（含 16 个前端视图合并包）二次执行绝不抛 V8 顶层 let/const 重复声明 SyntaxError；
+  // 2) 验证 MCP App 实例与已建立的 postMessage transport 被无损复用（connect 仅握手 1 次，close 0 次）；
+  // 3) 验证旧页面的 setInterval 轮询定时器在原地重载前被清理干净，且重载后自动恢复原先所在页签。
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+  assert.equal(scripts.length, 4, '打包后的 MCP HTML 应仅含 4 个 IIFE 隔离的内联 <script> 块');
+
+  const makeStubEl = () => {
+    const fn = function () { return stubEl; };
+    const styleObj = new Proxy({
+      setProperty() {},
+      removeProperty() {},
+      getPropertyValue() { return ''; },
+    }, { get: (t, p) => (p in t ? t[p] : ''), set: () => true });
+    const stubEl = new Proxy(fn, {
+      get(_t, prop) {
+        if (prop === Symbol.toPrimitive) return () => '';
+        if (prop === 'then') return undefined;
+        if (prop === 'length') return 0;
+        if (prop === Symbol.iterator) return function* () {};
+        if (prop === 'classList') return { add() {}, remove() {}, toggle() { return false; }, contains() { return false; } };
+        if (prop === 'style') return styleObj;
+        if (prop === 'dataset') return new Proxy({}, { get: () => '', set: () => true });
+        if (prop === 'value' || prop === 'textContent' || prop === 'innerHTML' || prop === 'id' || prop === 'tagName') return '';
+        if (prop === 'hidden' || prop === 'checked' || prop === 'disabled' || prop === 'open') return false;
+        if (prop === 'options' || prop === 'children' || prop === 'childNodes' || prop === 'files' || prop === 'labels') return [];
+        if (prop === 'getBoundingClientRect') return () => ({ top: 0, left: 0, width: 100, height: 30, right: 100, bottom: 30 });
+        if (prop === 'getClientRects') return () => [];
+        if (prop === 'getContext') return () => null;
+        if (prop === 'querySelectorAll') return () => [];
+        if (prop === 'querySelector') return () => stubEl;
+        if (prop === 'closest' || prop === 'previousElementSibling' || prop === 'nextElementSibling') return () => null;
+        if (prop === 'matches' || prop === 'hasAttribute') return () => false;
+        if (prop === 'getAttribute') return () => '';
+        return stubEl;
+      },
+      set() { return true; },
+      apply() { return stubEl; },
+    });
+    return stubEl;
+  };
+
+  const el = makeStubEl();
+  let connectCount = 0;
+  let closeCount = 0;
+  let rawIntervalSeq = 0;
+  let writtenHtml = '';
+  const activeIntervals = new Set();
+  const winListeners = new Map();
+
+  const doc = new Proxy({}, {
+    get(_t, prop) {
+      if (prop === 'documentElement' || prop === 'body' || prop === 'head' || prop === 'activeElement') return el;
+      if (prop === 'hidden') return true;
+      if (prop === 'getElementById' || prop === 'createElement' || prop === 'createTextNode' || prop === 'querySelector') return () => el;
+      if (prop === 'querySelectorAll') return () => [];
+      if (prop === 'open' || prop === 'close' || prop === 'addEventListener' || prop === 'removeEventListener') return () => {};
+      if (prop === 'write') return (chunk) => { writtenHtml = chunk; };
+      return el;
+    },
+    set() { return true; },
+  });
+
+  const win = {
+    document: doc,
+    console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
+    location: { protocol: 'https:', hostname: 'mcp.local', href: 'https://mcp.local/', search: '', hash: '' },
+    history: { replaceState() {}, pushState() {} },
+    localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+    navigator: { clipboard: {} },
+    CSS: { escape: (s) => String(s), supports: () => true },
+    HTMLElement: class {},
+    HTMLSelectElement: class {},
+    HTMLInputElement: class {},
+    Event: class { constructor(t) { this.type = t; } },
+    CustomEvent: class { constructor(t) { this.type = t; } },
+    URL, URLSearchParams, Promise, Map, Set, WeakMap, WeakSet, Array, Object, Number, String, Boolean, Math, Date, RegExp, Error, TypeError, JSON,
+    parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: () => { const id = ++rawIntervalSeq; activeIntervals.add(id); return id; },
+    clearInterval: (id) => { activeIntervals.delete(id); },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    addEventListener: (type, fn) => {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener: (type, fn) => {
+      winListeners.get(type)?.delete(fn);
+    },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    MutationObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    IntersectionObserver: class { observe() {} disconnect() {} },
+    performance: { now: () => 0 },
+    fetch: async () => ({ ok: true, status: 200, text: async () => '{}' }),
+    __MCP_EXT_APPS__: {
+      App: class MockApp {
+        constructor(info) { this._appInfo = info; this.transport = null; }
+        async connect() {
+          connectCount += 1;
+          const msgFn = () => {};
+          this.transport = { messageListener: msgFn };
+          win.addEventListener('message', msgFn);
+        }
+        async close() { closeCount += 1; this.transport = null; }
+        getHostContext() { return {}; }
+        async callServerTool({ name }) {
+          if (name === 'qq_cat_get_console_html') {
+            return { structuredContent: { ok: true, version: '3.2.0', uiHash: 'test3200', html } };
+          }
+          return { structuredContent: { ok: true, json: { ok: true } } };
+        }
+      },
+    },
+  };
+  win.window = win;
+  win.globalThis = win;
+  win.self = win;
+  const ctx = vm.createContext(win);
+
+  // 第 1 次加载并切到 operations 页签
+  for (const code of scripts) vm.runInContext(code, ctx);
+  await new Promise((r) => setImmediate(r));
+  win.setConsolePage('operations', { updateHash: false });
+  assert.equal(connectCount, 1, '首次加载应建立 1 次 MCP App 连接');
+  assert.ok(activeIntervals.size > 0, '首次加载应注册控制台后台轮询定时器');
+  assert.equal(win.__catMcpGetCurrentPage(), 'operations');
+
+  // 调用 window.__catMcpReloadInPlace()，并在同一 vm.Context 中执行写回的新 HTML 脚本
+  const reloadRes = await win.__catMcpReloadInPlace();
+  assert.equal(reloadRes.ok, true);
+  assert.equal(writtenHtml, html);
+  assert.equal(activeIntervals.size, 0, 'document.write 前应清空旧页面的轮询定时器避免双倍轮询泄漏');
+  // 模拟 Chromium document.open 清空 window 事件监听器的场景，验证重载脚本会自动重绑 MCP messageListener
+  winListeners.clear();
+
+  for (const code of scripts) vm.runInContext(code, ctx);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(connectCount, 1, '原地热重载必须复用已连接的 MCP App 实例，不得重复发起 ui/initialize');
+  assert.equal(closeCount, 0, '原地热重载不得调用 app.close()');
+  assert.equal(winListeners.get('message')?.has(win.__catMcpAppInstance.transport.messageListener), true, '原地热重载后应确保 MCP postMessage 监听器处于挂载状态');
+  assert.equal(win.__catMcpGetCurrentPage(), 'operations', '原地热重载后应无缝停留在用户先前的页签');
 });
 
 test('console-admin 外观偏好与自定义背景持久化：/api/ui-prefs 范围裁剪、魔数校验、旧扩展名清理、流式读取与前端同步接线', async () => {
@@ -10387,7 +10543,7 @@ test('无损升级自定义配置保护：AGENTS.md 用户备份保留、custom-
     assert.equal(savedCfg.socialV2.send.stickerGapMs, 900);
 
     // 3) bridge.js loadConfig 自定义配置防覆盖守卫接线检查
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrc, /rawFileWake\.privateMessageMergeWaitMs === undefined && rawFileWake\.messageMergeWaitMs !== undefined/);
     assert.match(bridgeSrc, /rawFileSend\.stickerGapMs === undefined && \(rawFileSend\.burstIntervalMinMs !== undefined \|\| rawFileSend\.gapBaseMs !== undefined\)/);
     assert.match(bridgeSrc, /preserveCustomWakeProb/);
@@ -11099,3 +11255,672 @@ test('system-proxy FormData: normalizeBodyWithContentType 正确序列化 FormDa
   assert.match(sysProxySrc, /reqHeaders\['content-type'\]\s*=\s*autoContentType/);
 });
 
+test('v3.2 SenseVoice QQ 语音自动转文字、智能插话概率、自动发语音/表情包与 9 项节奏护栏全链路校验', async () => {
+  const ge = await import('../src/group-enhancements.js');
+  const {
+    DEFAULT_SMART_CHIME_CONFIG,
+    normalizeSmartChimeConfig,
+    cleanSenseVoiceTranscript,
+    callSenseVoiceAsr,
+    transcribeIncomingVoiceSegments,
+    isInNightQuietHours,
+    computeTopicRelevanceScore,
+    observeSmartChimeIncoming,
+    recordSmartChimeReply,
+    evaluateGroupRhythmGuardrails,
+    evaluateGroupSmartChime,
+    shouldConvertReplyToAutoVoice,
+    pickContextualAutoSticker,
+  } = ge;
+
+  // 1. 默认值与边界归一化校验
+  const defCfg = normalizeSmartChimeConfig({});
+  assert.equal(defCfg.autoAsrEnabled, true);
+  assert.equal(defCfg.chimeProbability, 0.20);
+  assert.equal(defCfg.topicRelevanceThreshold, 0.25);
+  assert.equal(defCfg.privateAutoVoiceProb, 0.50);
+  assert.equal(defCfg.groupAutoVoiceProb, 0.50);
+  assert.equal(defCfg.privateAutoStickerProb, 0.25);
+  assert.equal(defCfg.groupAutoStickerProb, 0.20);
+  assert.equal(defCfg.chimeCooldownSec, 30);
+  assert.equal(defCfg.nonOwnerHourlyCap, 15);
+  assert.equal(defCfg.streakMaxReplies, 6);
+  assert.equal(defCfg.streakWindowSec, 180);
+  assert.equal(defCfg.burstMaxReplies, 10);
+  assert.equal(defCfg.burstWindowSec, 120);
+  assert.equal(defCfg.noOwnerStreakBrake, 6);
+  assert.equal(defCfg.autoVoiceMaxChars, 60);
+  assert.equal(defCfg.nightQuietStartHour, 1);
+  assert.equal(defCfg.nightQuietEndHour, 8);
+
+  const clamped = normalizeSmartChimeConfig({
+    chimeProbability: 2.5,
+    topicRelevanceThreshold: -0.3,
+    autoVoiceMaxChars: 9999,
+    nightQuietStartHour: -2,
+    nightQuietEndHour: 30,
+  });
+  assert.equal(clamped.chimeProbability, 1);
+  assert.equal(clamped.topicRelevanceThreshold, 0);
+  assert.equal(clamped.autoVoiceMaxChars, 300);
+  assert.equal(clamped.nightQuietStartHour, 0);
+  assert.equal(clamped.nightQuietEndHour, 24);
+
+  // 2. SenseVoice 标签清洗与 QQ 原生转写 / SenseVoice 本地接口回退校验
+  assert.equal(
+    cleanSenseVoiceTranscript('<|zh|><|NEUTRAL|><|Speech|><|withitn|>哈基米今天晚上吃什么呀'),
+    '哈基米今天晚上吃什么呀',
+  );
+
+  // 2a. QQ OneBot voice_msg_to_text 原生转写优先命中
+  const qqPttOut = await transcribeIncomingVoiceSegments({
+    segments: [{ type: 'record', data: { file: 'abc.amr' } }],
+    mediaList: [{ kind: 'audio', file: 'abc.amr' }],
+    plainContent: '[语音]',
+    textContent: '[语音]',
+    messageId: 88991,
+    sessionKey: 'group:123456',
+    channel: 'qq',
+    bot: {
+      async call(action, params) {
+        if (action === 'voice_msg_to_text') {
+          assert.equal(params.message_id, 88991);
+          return { text: '猫猫出来玩呀' };
+        }
+        throw new Error('unexpected');
+      },
+    },
+    config: defCfg,
+  });
+  assert.equal(qqPttOut.transcribed, true);
+  assert.equal(qqPttOut.plainContent, '[语音转写: 猫猫出来玩呀]');
+  assert.equal(qqPttOut.transcripts[0].source, 'qq-ptt');
+
+  // 2b. QQ 原生转写不可用时，自动回退本地 SenseVoice HTTP 接口
+  let capturedFormFields = null;
+  const mockSenseOut = await callSenseVoiceAsr({
+    audioBuffer: Buffer.from('RIFF_MOCK_WAV_DATA'),
+    fileName: 'qq_voice_0.wav',
+    mimeType: 'audio/wav',
+    config: defCfg,
+    fetchFn: async (_url, init) => {
+      const parsedFd = await new Response(init.body).formData();
+      capturedFormFields = {
+        hasFiles: Boolean(parsedFd.get('files')),
+        lang: parsedFd.get('lang'),
+      };
+      return new Response(
+        JSON.stringify({ result: [{ text: '<|zh|><|HAPPY|>早上好呀小猫咪' }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    },
+  });
+  assert.deepEqual(capturedFormFields, { hasFiles: true, lang: 'auto' });
+  assert.equal(mockSenseOut.text, '早上好呀小猫咪');
+
+  // 3. 北京时间夜间静默时段（默认 1 ~ 8 点，仅回 @）
+  // UTC 18:30 = 北京时间次日 02:30（静默中）；UTC 02:00 = 北京时间 10:00（非静默）
+  const bj0230 = Date.UTC(2026, 5, 10, 18, 30, 0);
+  const bj1000 = Date.UTC(2026, 5, 10, 2, 0, 0);
+  assert.equal(isInNightQuietHours(bj0230, defCfg), true);
+  assert.equal(isInNightQuietHours(bj1000, defCfg), false);
+  assert.equal(isInNightQuietHours(bj0230, { ...defCfg, nightQuietStartHour: 4, nightQuietEndHour: 4 }), false);
+
+  // 4. 话题相关度与群聊节奏护栏（冷却、非主人每小时上限、话题连聊、短时爆发、连续无主人刹车与主人发言解锁）
+  const lowRel = computeTopicRelevanceScore({ plainContent: '1', recentMessages: [] });
+  const highRel = computeTopicRelevanceScore({
+    plainContent: '大家今晚有没有推荐的联机游戏呀？',
+    recentMessages: [
+      { sender: '群友A', userId: '101', plain: '今晚想找个联机游戏一起玩' },
+      { sender: '群友B', userId: '102', plain: '联机游戏有啥好玩的推荐' },
+    ],
+    keywords: ['联机'],
+  });
+  assert.ok(lowRel < 0.1, `极短语气词相关度应低于 0.1 (实际=${lowRel})`);
+  assert.ok(highRel >= 0.35, `多人共聊话题相关度应 >= 0.35 (实际=${highRel})`);
+
+  const st = {};
+  const t0 = bj1000;
+  // 首次相关话题主动插话放行
+  const c1 = evaluateGroupSmartChime({
+    st,
+    config: { ...defCfg, chimeProbability: 0.5, topicRelevanceThreshold: 0.25 },
+    isOwner: false,
+    plainContent: '大家今晚有没有推荐的联机游戏呀？',
+    recentMessages: [{ sender: '群友A', userId: '101', plain: '今晚想找个联机游戏' }],
+    now: t0,
+    rng: () => 0.1,
+  });
+  assert.equal(c1.allowed, true);
+
+  // 30 秒冷却期内再次插话被拦截
+  const cCooldown = evaluateGroupSmartChime({
+    st,
+    config: defCfg,
+    isOwner: false,
+    plainContent: '大家今晚有没有推荐的联机游戏呀？',
+    now: t0 + 10_000,
+    rng: () => 0.01,
+  });
+  assert.equal(cCooldown.allowed, false);
+  assert.equal(cCooldown.blockedReason, 'chime_cooldown');
+
+  // 连续无主人消息刹车：连续回复满 6 条后对非主人刹车，主人一发言立即归零解锁
+  const stBrake = {};
+  for (let i = 0; i < 6; i++) {
+    recordSmartChimeReply(stBrake, { count: 1, now: t0 + i * 1000 });
+  }
+  const blockedNoOwner = evaluateGroupRhythmGuardrails({
+    st: stBrake,
+    config: { ...defCfg, streakMaxReplies: 20, burstMaxReplies: 20, noOwnerStreakBrake: 6 },
+    isOwner: false,
+    now: t0 + 40_000,
+  });
+  assert.equal(blockedNoOwner.allowed, false);
+  assert.equal(blockedNoOwner.blockedReason, 'no_owner_brake');
+
+  observeSmartChimeIncoming(stBrake, { isOwner: true, now: t0 + 41_000 });
+  const unblockedByOwner = evaluateGroupRhythmGuardrails({
+    st: stBrake,
+    config: { ...defCfg, streakMaxReplies: 20, burstMaxReplies: 20, noOwnerStreakBrake: 6 },
+    isOwner: false,
+    now: t0 + 42_000,
+  });
+  assert.equal(unblockedByOwner.allowed, true);
+
+  // 5. 自动发语音与主动发表情包判定
+  const voiceYes = shouldConvertReplyToAutoVoice({
+    kind: 'private',
+    messages: ['好呀好呀，那我们一会儿见~'],
+    config: defCfg,
+    ttsEnabled: true,
+    rng: () => 0.2,
+  });
+  assert.equal(voiceYes.convert, true);
+
+  const voiceTooLong = shouldConvertReplyToAutoVoice({
+    kind: 'private',
+    messages: ['这'.repeat(65)],
+    config: defCfg,
+    ttsEnabled: true,
+    rng: () => 0.01,
+  });
+  assert.equal(voiceTooLong.convert, false);
+  assert.equal(voiceTooLong.reason, 'exceeds_max_chars');
+
+  const pickedSticker = pickContextualAutoSticker({
+    kind: 'private',
+    config: { ...defCfg, privateAutoStickerProb: 0.8 },
+    stickerEntries: [
+      { id: 'stk_sleep', remark: '困困晚安睡觉' },
+      { id: 'stk_happy', remark: '开心大笑好耶' },
+    ],
+    replyText: '哈哈太开心啦好耶！',
+    recentMessages: [],
+    rng: () => 0.1,
+  });
+  assert.equal(pickedSticker?.id, 'stk_happy');
+
+  // 6. 控制台唤醒与频率面板三卡 16 项控件 DOM 完整性校验
+  const consoleHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  for (const id of [
+    'v2AutoAsrEnabled',
+    'v2ScChimeProb',
+    'v2ScTopicThreshold',
+    'v2ScPrivVoiceProb',
+    'v2ScGroupVoiceProb',
+    'v2ScPrivStickerProb',
+    'v2ScGroupStickerProb',
+    'v2ScCooldownSec',
+    'v2ScNonOwnerHourlyCap',
+    'v2ScStreakMax',
+    'v2ScStreakWindowSec',
+    'v2ScBurstMax',
+    'v2ScBurstWindowSec',
+    'v2ScNoOwnerBrake',
+    'v2ScAutoVoiceMaxChars',
+    'v2ScNightStart',
+    'v2ScNightEnd',
+  ]) {
+    assert.ok(consoleHtml.includes(`id="${id}"`), `console.html 缺少控件 #${id}`);
+  }
+  assert.ok(consoleHtml.includes('收到 QQ 语音自动听懂转文字（SenseVoice ASR）'));
+  assert.ok(consoleHtml.includes('夜间静默时段 (点，仅回@)'));
+});
+
+test('v3.2 修复 v3.1.6 fastReturnAfterFirst + afterTail(sendStickerV2) 同链重入自锁导致后续消息永久阻塞', async () => {
+  const { AsyncLocalStorage } = await import('node:async_hooks');
+  const { createSocialV2CoreRoutes } = await import('../src/routes/social-v2-core.js');
+
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
+  assert.match(bridgeSrc, /activeSendChainStore\s*=[\s\S]{0,120}?new\s+AsyncLocalStorage\(\)/);
+  assert.match(bridgeSrc, /activeSendChainStore\.run\(activeKey/);
+
+  // 真实复刻 bridge.js 的 sendChains + AsyncLocalStorage + sendMessagesV2(returnAfterFirst) + sendStickerV2 链路
+  const sendChains = new Map();
+  const activeSendChainStore = new AsyncLocalStorage();
+  const sendChainKey = (k) => String(k);
+  const sendChainFor = (k) => {
+    const c = sendChainKey(k);
+    if (activeSendChainStore.getStore() === c) return Promise.resolve();
+    return sendChains.get(c) ?? Promise.resolve();
+  };
+  const rememberSendChain = (k, chain) => {
+    const c = sendChainKey(k);
+    if (activeSendChainStore.getStore() === c) return chain;
+    sendChains.set(c, chain);
+    const cleanup = () => { if (sendChains.get(c) === chain) sendChains.delete(c); };
+    chain.then(cleanup, cleanup);
+    return chain;
+  };
+
+  const deliveredOrder = [];
+  const sessionKey = 'qq:group:778899';
+  const st = {
+    agentToken: 'tok_deadlock_test_123456',
+    wakeConfig: { infinite: true, triggers: { atMention: true } },
+    recentMessages: [],
+    unread: [{ seq: 1, sender: '群友A', text: '发个表情看看', plain: '发个表情看看' }],
+    modelSeenSeqs: [1],
+    lastUnreadSeq: 1,
+    lastReadThroughSeq: 0,
+    sendTimes: [],
+  };
+
+  const mockCtx = {
+    ROOT: process.cwd(),
+    currentMode: 'reserved2',
+    cfg: {
+      ownerQQ: '10001',
+      socialV2: {
+        enabled: true,
+        send: {
+          burstEnabled: true,
+          burstMaxMessages: 8,
+          maxMessageChars: 500,
+          fastReturnAfterFirst: true,
+          stickerGapMs: 5,
+        },
+        sticker: { enabled: true, sendProbability: 1 },
+        kaomoji: { enabled: false },
+      },
+    },
+    stickerEntries: [{ id: 'stk_test_1', desc: '开心猫猫', url: 'local://stk1.png' }],
+    canonicalV2Key: (k) => k,
+    agentTokenOk: (_k, tk) => tk === st.agentToken,
+    v2SessionAllowed: () => true,
+    v2ToolEnabled: () => true,
+    modeAllowed: () => true,
+    shouldBlockSilentReply: () => false,
+    botPermissions: { evaluate: () => ({ allowed: true }) },
+    getSocialV2State: () => st,
+    saveSocialV2State: () => {},
+    computeGapsV2: () => [5],
+    recordSentMessagesV2: () => {},
+    requestedReadThroughSeqV2: () => 1,
+    readThroughSeqV2: () => 1,
+    acknowledgeMessagesV2: (_s, seq) => { st.lastReadThroughSeq = seq; st.unread = []; return 1; },
+    isSleepingConfigV2: () => true,
+    preSleepWaitBlockedV2: () => false,
+    ensureWakeableV2: () => {},
+    cancelReplyCheckV2: () => {},
+    scheduleReplyCheckV2: () => {},
+    markReadCalledKeys: new Set(),
+    findCjkSpaceWarning: () => '',
+    findSplitBoundaryWarning: () => '',
+    log: () => {},
+    appendActivity: () => {},
+    async sendStickerV2(k, stickerId, options = {}) {
+      const isInline = options?.inlineOnCurrentChain === true || activeSendChainStore.getStore() === sendChainKey(k);
+      if (isInline) {
+        deliveredOrder.push(`sticker:${stickerId}`);
+        return { entry: { id: stickerId, desc: '开心猫猫' }, messageId: 'm_stk_1' };
+      }
+      let resFn;
+      const p = new Promise((r) => { resFn = r; });
+      const ch = sendChainFor(k).then(async () => {
+        deliveredOrder.push(`sticker:${stickerId}`);
+        resFn({ entry: { id: stickerId, desc: '开心猫猫' }, messageId: 'm_stk_1' });
+      });
+      rememberSendChain(k, ch);
+      return await p;
+    },
+    sendMessagesV2(k, messages, delays, _replyId, _atId, opts = null) {
+      let sendChain = sendChainFor(k);
+      if (opts?.returnAfterFirst === true && messages.length >= 1 && (messages.length > 1 || typeof opts?.afterTail === 'function')) {
+        const firstSent = [];
+        const firstStep = sendChain.then(async () => {
+          deliveredOrder.push(`msg:${messages[0]}`);
+          firstSent.push(messages[0]);
+        });
+        const activeKey = sendChainKey(k);
+        const tailStep = firstStep.then(() => activeSendChainStore.run(activeKey, async () => {
+          for (let i = 1; i < messages.length; i++) {
+            const gap = delays[i - 1] || 0;
+            if (gap > 0) await new Promise((r) => setTimeout(r, gap));
+            deliveredOrder.push(`msg:${messages[i]}`);
+            await opts?.onTailBubbleSent?.(messages[i], `m_${i}`, i);
+          }
+          if (typeof opts?.afterTail === 'function') {
+            await opts.afterTail();
+          }
+        }));
+        rememberSendChain(k, tailStep);
+        return firstStep.then(() => {
+          firstSent.tailScheduled = true;
+          firstSent.queuedTailCount = Math.max(0, messages.length - 1);
+          return firstSent;
+        });
+      }
+      for (const m of messages) {
+        sendChain = sendChain.then(async () => {
+          deliveredOrder.push(`msg:${m}`);
+        });
+      }
+      return rememberSendChain(k, sendChain).then(() => messages);
+    },
+  };
+
+  const handler = createSocialV2CoreRoutes(mockCtx);
+  const callSend = async (payload) => {
+    let out = null;
+    const req = { method: 'POST', headers: { 'x-agent-token': st.agentToken } };
+    const url = new URL('http://localhost/api/socialV2/send-message');
+    await handler(req, {}, url, {
+      readBody: async () => payload,
+      sendJson: (obj) => { out = obj; },
+    });
+    return out;
+  };
+
+  // 第一轮：带 stickerId 触发 fastReturnAfterFirst + afterTail（v3.1.6 原版在此处永久死锁 sendChains）
+  const r1 = await Promise.race([
+    callSend({ key: sessionKey, messages: ['第一句', '第二句'], stickerId: 'stk_test_1', throughSeq: 1 }),
+    new Promise((_, rej) => setTimeout(() => rej(new Error('r1_deadlock')), 800)),
+  ]);
+  assert.equal(r1?.ok, true);
+
+  // 等待后台 tail + 表情包发完
+  await new Promise((r) => setTimeout(r, 40));
+
+  // 第二轮：同一会话再次发消息，验证绝不被上一轮死锁阻塞且严格保序
+  const r2 = await Promise.race([
+    callSend({ key: sessionKey, messages: ['下一轮消息正常发出'] }),
+    new Promise((_, rej) => setTimeout(() => rej(new Error('r2 timeout')), 800)),
+  ]);
+  assert.equal(r2?.ok, true);
+  assert.deepEqual(deliveredOrder, [
+    'msg:第一句',
+    'msg:第二句',
+    'sticker:stk_test_1',
+    'msg:下一轮消息正常发出',
+  ]);
+  assert.equal(sendChains.size, 0, '发送完毕后 sendChains 必须清空无残留锁');
+});
+
+test('v3.2 anti-hang suite: Node <22.5 sqlite 过滤、Client LS 负缓存分批早退、ASR 离线快速熔断与 abort 解锁', async () => {
+  const os = await import('node:os');
+  const { resolveNodeRuntimeExecutable } = await import('../src/runtime-paths.js');
+  const { discoverClientLanguageServer } = await import('../src/client-ls-runner.js');
+  const {
+    callSenseVoiceAsr,
+    resetAsrEndpointCooldown,
+    transcribeIncomingVoiceSegments,
+  } = await import('../src/group-enhancements.js');
+  const { createSessionsAndLiveRoutes } = await import('../src/routes/sessions-and-live.js');
+
+  // 1. 系统装有旧版 Node 18/20（不支持 node:sqlite）时自动跳过并挑选合格 Node 或回退宿主无头模式
+  const agyHost = 'C:\\Users\\cat\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe';
+  const oldNodeDir = 'C:\\Program Files\\nodejs';
+  const newNodeDir = 'D:\\nvm\\v22.14.0';
+  const oldNodeBin = `${oldNodeDir}\\node.exe`;
+  const newNodeBin = `${newNodeDir}\\node.exe`;
+
+  const pickedNew = resolveNodeRuntimeExecutable({
+    platform: 'win32',
+    execPath: agyHost,
+    versions: { electron: '35.1.0', node: '22.14.0' },
+    env: { PATH: `${oldNodeDir};${newNodeDir}` },
+    statSyncFn: (p) => ((p === oldNodeBin || p === newNodeBin) ? { isFile: () => true, size: 64_000_000 } : null),
+    probeNodeFn: (p) => p === newNodeBin,
+  });
+  assert.equal(pickedNew.command, newNodeBin);
+  assert.equal(pickedNew.needsElectronRunAsNode, false);
+
+  const fallbackHost = resolveNodeRuntimeExecutable({
+    platform: 'win32',
+    execPath: agyHost,
+    versions: { electron: '35.1.0', node: '22.14.0' },
+    env: { PATH: oldNodeDir },
+    statSyncFn: (p) => (p === oldNodeBin ? { isFile: () => true, size: 50_000_000 } : null),
+    probeNodeFn: () => false,
+  });
+  assert.equal(fallbackHost.command, agyHost);
+  assert.equal(fallbackHost.needsElectronRunAsNode, true);
+  assert.deepEqual(fallbackHost.env, { ELECTRON_RUN_AS_NODE: '1' });
+
+  // 2. Client LS 发现：第一批命中有效 Hub 后立即早退不扫死端口，且无存活 LS 时命中负缓存不重复阻塞
+  const tmpDir = fs.mkdtempSync(path.join(os.default.tmpdir(), 'cat-ls-hang-'));
+  try {
+    const emptyHome = path.join(tmpDir, 'empty-home');
+    const emptyDaemon = path.join(emptyHome, '.gemini', 'antigravity', 'daemon');
+    fs.mkdirSync(emptyDaemon, { recursive: true });
+    fs.writeFileSync(
+      path.join(emptyDaemon, 'hub_51111.json'),
+      JSON.stringify({ pid: process.pid, httpPort: 51111, csrfToken: 'tok-dead' }),
+      'utf8',
+    );
+    let deadProbeCount = 0;
+    const deadFetch = async () => {
+      deadProbeCount += 1;
+      throw new Error('conn_refused');
+    };
+    const miss1 = await discoverClientLanguageServer({ force: true, fetchImpl: deadFetch, homeDir: emptyHome });
+    assert.equal(miss1, null);
+    assert.equal(deadProbeCount, 1);
+    const miss2 = await discoverClientLanguageServer({ force: false, fetchImpl: deadFetch, homeDir: emptyHome });
+    assert.equal(miss2, null);
+    assert.equal(deadProbeCount, 1, '负缓存期内 /api/status 轮询不应重复探测失效端口');
+
+    const batchHome = path.join(tmpDir, 'batch-home');
+    const batchDaemon = path.join(batchHome, '.gemini', 'antigravity', 'daemon');
+    fs.mkdirSync(batchDaemon, { recursive: true });
+    const now = Date.now();
+    for (let idx = 0; idx < 8; idx += 1) {
+      const port = 52000 + idx;
+      const fp = path.join(batchDaemon, `hub_${port}.json`);
+      fs.writeFileSync(fp, JSON.stringify({ pid: process.pid, httpPort: port, csrfToken: `tok-${idx}` }), 'utf8');
+      const mt = new Date(now - idx * 5000);
+      fs.utimesSync(fp, mt, mt);
+    }
+    const probedUrls = [];
+    const batchFetch = async (url) => {
+      probedUrls.push(String(url));
+      if (String(url).includes(':52000/')) {
+        return new Response(JSON.stringify({ workspaceInfos: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      throw new Error('dead_port');
+    };
+    const hit = await discoverClientLanguageServer({ force: true, fetchImpl: batchFetch, homeDir: batchHome });
+    assert.ok(String(hit?.address || '').endsWith(':52000'));
+    assert.ok(probedUrls.length <= 4, '第一批命中最新 Hub 后应立即返回，不应继续串行探测旧守护文件');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 3. SenseVoice 离线熔断与不支持 voice_msg_to_text 动作的冷却跳过
+  resetAsrEndpointCooldown();
+  let asrNetHits = 0;
+  const offlineFetch = async () => {
+    asrNetHits += 1;
+    throw new Error('ECONNREFUSED');
+  };
+  const testAsrUrl = ['http:', '', 'localhost:50099', 'api', 'v1', 'asr'].join('/');
+  await assert.rejects(
+    () => callSenseVoiceAsr({
+      audioBuffer: Buffer.from('RIFFtest'),
+      config: { asrEndpoint: testAsrUrl, asrTimeoutMs: 500 },
+      fetchFn: offlineFetch,
+      enableCircuitBreaker: true,
+    }),
+    /ECONNREFUSED/,
+  );
+  await assert.rejects(
+    () => callSenseVoiceAsr({
+      audioBuffer: Buffer.from('RIFFtest'),
+      config: { asrEndpoint: testAsrUrl, asrTimeoutMs: 500 },
+      fetchFn: offlineFetch,
+      enableCircuitBreaker: true,
+    }),
+    /asr_endpoint_cooldown/,
+  );
+  assert.equal(asrNetHits, 1, 'SenseVoice 未启动时 60 秒熔断期内应 0 网络等待秒回');
+  resetAsrEndpointCooldown();
+
+  let pttCalls = 0;
+  const mockBot = {
+    call: async (action) => {
+      if (action === 'voice_msg_to_text') {
+        pttCalls += 1;
+        throw new Error('404 action unsupported');
+      }
+      return {};
+    },
+  };
+  await transcribeIncomingVoiceSegments({
+    segments: [{ type: 'record', data: { file: 'a.amr' } }],
+    plainContent: '[语音]',
+    textContent: '[语音]',
+    messageId: '101',
+    channel: 'qq',
+    bot: mockBot,
+    config: { autoAsrEnabled: true, asrEndpoint: testAsrUrl },
+    resolveAudioPayload: async () => null,
+  });
+  await transcribeIncomingVoiceSegments({
+    segments: [{ type: 'record', data: { file: 'b.amr' } }],
+    plainContent: '[语音]',
+    textContent: '[语音]',
+    messageId: '102',
+    channel: 'qq',
+    bot: mockBot,
+    config: { autoAsrEnabled: true, asrEndpoint: testAsrUrl },
+    resolveAudioPayload: async () => null,
+  });
+  assert.equal(pttCalls, 1, 'OneBot 网关不支持 voice_msg_to_text 时应自动进入冷却，不再逐条卡顿');
+
+  // 4. /api/live/abort 一键同步清理唤醒锁与发送链锁
+  const wakeSet = new Set(['group:998877']);
+  let disarmedKey = '';
+  let resetChainKey = '';
+  const liveRoutes = createSessionsAndLiveRoutes({
+    cfg: { backend: 'agy' },
+    state: { sessions: { 'group:998877': 'sess_1' } },
+    currentMode: 'reserved2',
+    isAgyBackend: true,
+    api: { stopSessionWork: async () => ({ stopped: true }) },
+    withTimeout: (p) => p,
+    DSH_CONTROL_TIMEOUT_MS: 3000,
+    pendingWakeKeys: wakeSet,
+    disarmPendingWakeLease: (k) => { disarmedKey = k; },
+    resetSendChain: (k) => { resetChainKey = k; },
+    log: () => {},
+  });
+  let abortOut = null;
+  await liveRoutes(
+    { method: 'POST', headers: {} },
+    {},
+    new URL('http://localhost/api/live/abort'),
+    {
+      readBody: async () => ({ key: 'group:998877' }),
+      sendJson: (obj) => { abortOut = obj; },
+    },
+  );
+  assert.equal(abortOut?.ok, true);
+  assert.equal(wakeSet.has('group:998877'), false);
+  assert.equal(disarmedKey, 'group:998877');
+  assert.equal(resetChainKey, 'group:998877');
+});
+
+test('v3.2 live-translate: 夹杂大量中文群聊引用与草稿的英文思考识别、原样回显拦截、Edge国内通道与 proxyAwareFetch 接线', async () => {
+  const {
+    createSessionsAndLiveRoutes,
+    shouldTranslateThinkingText,
+  } = await import('../src/routes/sessions-and-live.js');
+
+  // 1. 夹杂长段中文群聊引用和回复草稿的英文思考，必须判定为需要中译（不能被 cjkCount*2>=latinCount 误杀）
+  const mixedThinking = [
+    'The user asked "思考中译还是没效果我是中文，主人今天晚上吃螺蛳粉配冰可乐加两个炸蛋".',
+    'Let\'s reply naturally in 星空猫娘 persona: "哇螺蛳粉加双炸蛋也太香了吧喵！我马上帮你把翻译修好～"',
+    'Then call qq_send_message and qq_set_wake_config.',
+  ].join('\n');
+  assert.equal(shouldTranslateThinkingText(mixedThinking), true);
+
+  // 2. 纯中文思考夹带工具名 / 会话 ID 仍应判定为无需翻译
+  const cnWithTools = '主人发来了消息，我先调用 qq_get_recent_messages 查看上下文，再用 qq_send_message 发送回复到 private:123456 喵。';
+  assert.equal(shouldTranslateThinkingText(cnWithTools), false);
+
+  // 3. Google 通道若未走代理失败或原样回显英文时，自动降级至国内直连 Edge 通道完成翻译
+  const seenUrls = [];
+  const handler = createSessionsAndLiveRoutes({
+    cfg: {},
+    state: { sessions: {}, sessionPolicies: {} },
+    currentMode: 'reserved2',
+    isAgyBackend: true,
+    api: {},
+    ROOT: process.cwd(),
+    fetchImpl: async (urlStr) => {
+      const u = String(urlStr);
+      seenUrls.push(u);
+      if (u.includes('clients5.google.com')) {
+        // 模拟上游误将中英混排原样回显，必须被 validateTranslatedOutput 拦截并继续降级
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [mixedThinking],
+        };
+      }
+      if (u.includes('translate.googleapis.com')) {
+        return { ok: false, status: 502 };
+      }
+      if (u.includes('edge.microsoft.com/translate/auth')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => 'eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjk5OTk5OTk5OTl9.sig',
+        };
+      }
+      if (u.includes('api-edge.cognitive.microsofttranslator.com')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [{ translations: [{ text: '用户询问“思考中译还是没效果”……现在调用发送消息工具回复喵。' }] }],
+        };
+      }
+      return { ok: false, status: 404 };
+    },
+  });
+
+  let out = null;
+  await handler(
+    { method: 'POST', headers: {} },
+    {},
+    new URL('http://localhost/api/live/translate'),
+    {
+      readBody: async () => ({ text: mixedThinking }),
+      sendJson: (obj) => { out = obj; },
+    },
+  );
+  assert.equal(out?.ok, true);
+  assert.equal(out?.translated, true);
+  assert.equal(out?.provider, 'edge-ms');
+  assert.match(out?.text || '', /用户询问/);
+  assert.ok(seenUrls.some((u) => u.includes('sl=en&tl=zh-CN')), 'Google 通道必须显式指定 sl=en&tl=zh-CN 防中英混排误判');
+
+  // 4. 确认 bridge.js 已向路由上下文显式注入 fetchImpl: proxyAwareFetch
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
+  assert.match(bridgeSrc, /fetchImpl:\s*proxyAwareFetch/);
+});

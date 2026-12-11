@@ -87,34 +87,30 @@ test('computeModuleVisibility shows all capsules without truncation in drawer mo
   assert.deepEqual(res.shownIds, eightCapsules);
 });
 
-test('resolveDrawerModuleForView maps built-in, placeholder, and dynamic plugin views to their parent module', () => {
+test('resolveDrawerModuleForView maps built-in and dynamic plugin views to their parent module', () => {
   assert.equal(logic.resolveDrawerModuleForView('persona'), 'daily');
   assert.equal(logic.resolveDrawerModuleForView('slang'), 'behavior');
   assert.equal(logic.resolveDrawerModuleForView('bilibili'), 'channels');
   assert.equal(logic.resolveDrawerModuleForView('operations'), 'ops');
-  assert.equal(logic.resolveDrawerModuleForView('plg-daily-brief'), 'daily');
-  assert.equal(logic.resolveDrawerModuleForView('plg-behavior-rhythm'), 'behavior');
-  assert.equal(logic.resolveDrawerModuleForView('plg-channels-wechat'), 'channels');
-  assert.equal(logic.resolveDrawerModuleForView('plg-ops-health'), 'ops');
   assert.equal(logic.resolveDrawerModuleForView('custom-plugin', { 'custom-plugin': 'behavior' }), 'behavior');
 });
 
-test('market-catalog has 5 placeholder plugins per module with 1:1 capsule mapping', () => {
+test('market-catalog has zero placeholders and maps real plugins cleanly to 4 modules', () => {
   const catalogPath = path.resolve(__dirname, '..', 'market-catalog', 'index.json');
   const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
-  const placeholders = (catalog.modules || []).filter((m) => m.placeholder);
-  assert.equal(placeholders.length, 20);
-  const byMod = { daily: 0, behavior: 0, channels: 0, ops: 0 };
+  const entries = catalog.modules || [];
+  const placeholders = entries.filter((m) => m.placeholder);
+  assert.equal(placeholders.length, 0);
+  assert.equal(entries.length, 4);
+  const validMods = new Set(['daily', 'behavior', 'channels', 'ops']);
   const capsuleIds = new Set();
-  for (const item of placeholders) {
-    assert.ok(Object.hasOwn(byMod, item.module), `unexpected module ${item.module}`);
-    byMod[item.module] += 1;
+  for (const item of entries) {
+    assert.ok(validMods.has(item.module), `unexpected module ${item.module}`);
     assert.ok(item.capsuleId, `missing capsuleId on ${item.id}`);
     assert.equal(capsuleIds.has(item.capsuleId), false, `duplicate capsuleId ${item.capsuleId}`);
     capsuleIds.add(item.capsuleId);
     assert.equal(logic.resolveDrawerModuleForView(item.capsuleId), item.module);
   }
-  assert.deepEqual(byMod, { daily: 5, behavior: 5, channels: 5, ops: 5 });
 });
 
 test('stepSpring1D converges smoothly toward target and clamps large dt', () => {

@@ -18,38 +18,18 @@
     live: 'daily',
     persona: 'daily',
     memory: 'daily',
-    'plg-daily-brief': 'daily',
-    'plg-daily-mood': 'daily',
-    'plg-daily-diary': 'daily',
-    'plg-daily-schedule': 'daily',
-    'plg-daily-notes': 'daily',
     'social-v2': 'behavior',
     'social-v1': 'behavior',
     slang: 'behavior',
-    'plg-behavior-rhythm': 'behavior',
-    'plg-behavior-meme': 'behavior',
-    'plg-behavior-topic': 'behavior',
-    'plg-behavior-emotion': 'behavior',
-    'plg-behavior-guard': 'behavior',
     onboarding: 'channels',
     sessions: 'channels',
     bilibili: 'channels',
     douyin: 'channels',
     ncm: 'channels',
-    'plg-channels-wechat': 'channels',
-    'plg-channels-telegram': 'channels',
-    'plg-channels-discord': 'channels',
-    'plg-channels-rss': 'channels',
-    'plg-channels-webhook': 'channels',
     usage: 'ops',
     access: 'ops',
     operations: 'ops',
     reference: 'ops',
-    'plg-ops-health': 'ops',
-    'plg-ops-backup': 'ops',
-    'plg-ops-audit': 'ops',
-    'plg-ops-quota': 'ops',
-    'plg-ops-sandbox': 'ops',
   };
 
   function normalizeSidebarMode(mode) {
@@ -178,10 +158,6 @@
     if (DEFAULT_VIEW_TO_MODULE[key]) {
       return DEFAULT_VIEW_TO_MODULE[key];
     }
-    if (key.indexOf('plg-daily-') === 0) return 'daily';
-    if (key.indexOf('plg-behavior-') === 0) return 'behavior';
-    if (key.indexOf('plg-channels-') === 0) return 'channels';
-    if (key.indexOf('plg-ops-') === 0) return 'ops';
     return SIDEBAR_MODULES[0].id;
   }
 

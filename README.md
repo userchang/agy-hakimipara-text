@@ -1,8 +1,8 @@
-# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v3.1.6-blue)
+# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v3.2-blue)
 
 <p align="left">
   <img src="assets/author-avatar.jpg" width="76" height="76" alt="Bilibili 陆嘉静" style="border-radius:16px;vertical-align:middle;margin-right:12px" />
-  <b>作者：Bilibili 陆嘉静 · 当前版本：v3.1.6</b>
+  <b>作者：Bilibili 陆嘉静 · 当前版本：v3.2</b>
 </p>
 
 > **在 Google Antigravity 客户端里开一座哈基米乐园（HAKIMI☆PARA）**  
@@ -10,15 +10,15 @@
 
 ---
 
-## 🧩 前端插件适配专项说明
+## 🧪 先行测试版与前端插件适配说明
 
-> **说明**：本版本基于原版 `agy-hakimipara` 项目，**专门针对前端控制台 UI 进行的插件体系与扩展交互适配改动**（不改变核心后端机器人桥接与推理架构），用于承接后续接入插件市场后侧边栏功能扩展与多插件管理场景。
+> **说明**：本分支为 **先行测试版（基于 `v3.2.0-hybrid-speedup-614dd6f` 深度优化架构 + 前端侧边栏/插件商店适配）**，默认插件市场索引已指向 [`userchang/agy-hakimipara-mods`](https://github.com/userchang/agy-hakimipara-mods)，在线更新默认指向 [`userchang/agy-hakimipara-text`](https://github.com/userchang/agy-hakimipara-text)。
 
-本专项主要改动内容：
-- **左侧模块化折叠与抽屉模式**：列表模式下每个模块默认最多展示 **5 个胶囊**，超出部分支持点击「展开更多 / 收起」；新增**「抽屉模式」**，将四大模块（日常工作台、聊天行为、接入与频道、管理与运维）收拢为顶部 4 个图标，点击即可在下方完整展开该模块全部胶囊。
-- **左侧拖拽把手与丝滑弹簧排序**：每个胶囊最左侧新增六点拖拽图标，按住即可即时拖动排序（同时保留长按胶囊主体拖动与快捷键排序），结合弹簧物理跟手动画、相邻胶囊可中断弹性让位与本地持久化，兼容液态玻璃、磨砂与简约 Google 深浅色主题。
-- **插件商店按模块归类（1 插件 = 1 胶囊）与顶部固定布局**：插件分类重构为按四大左侧模块归类，每个插件一一对应一个侧边栏胶囊并支持双向跳转；商店顶部切换栏固定为「上方 1 个通栏长按钮（当前模块）+ 下方 3 个等宽短按钮（全部插件 / 已安装 / 源与开发）」。
-- **内置扩展测试占位集**：四大模块下各预置 5 个占位胶囊与对应的 5 个占位插件（共 20 组），便于直观体验与测试多插件扩展后的侧边栏折叠、拖拽排序与商店联动效果。
+本测试版融合了以下能力：
+- **极速优化底座保留**：完整保留 `v3.2.0-hybrid-speedup` 的单轮极速信封、Client-LS `fs.watch`/预热/热备池、统一 `runtime.db` WAL、Worker 慢任务池、异步视觉回填、无密钥子进程扩展沙箱与 10 项 Doctor 自愈体检。
+- **左侧模块化折叠与抽屉模式**：列表模式下每个模块默认最多展示 **5 个胶囊**，超出部分支持点击「展开更多 / 收起」；新增**「抽屉模式」**，将四大模块收拢为顶部 4 个图标，点击即可在下方完整展开该模块全部胶囊。
+- **左侧拖拽把手与丝滑弹簧排序**：每个胶囊最左侧新增六点拖拽图标，按住即可即时拖动排序，结合弹簧物理跟手动画、相邻胶囊可中断弹性让位与本地持久化。
+- **插件商店按模块归类（1 插件 = 1 胶囊）与无密钥沙箱**：商店插件直接运行于无密钥子进程沙箱中；商店默认索引 `userchang/agy-hakimipara-mods`（含 `fluidsynth-composer` 及 12 个标注「仅测试用」的占位扩展，供测试 4 模块分类与一键装卸）。
 
 ---
 

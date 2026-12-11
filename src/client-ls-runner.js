@@ -21,9 +21,13 @@ import { toWellFormedString } from './md-to-plain.js';
 const DAEMON_PRODUCT_DIRS = ['antigravity', 'antigravity-ide'];
 
 let cachedEndpoint = null;
+let hasCachedEndpointResult = false;
 let cachedHomeDir = '';
 let cachedAt = 0;
+let inFlightDiscovery = null;
+let inFlightDiscoveryHome = '';
 const ENDPOINT_TTL_MS = 15_000;
+const NEGATIVE_ENDPOINT_TTL_MS = 8_000;
 
 let cachedProbedModels = null;
 let cachedDefaultModelOrAlias = null;
@@ -400,9 +404,20 @@ async function fetchClientCascadeModelCatalog(endpoint, { force = false, fetchIm
  * 为底层 SendUserCascadeMessage 解析客户端合法的 CascadeConfig（包含 plannerConfig.requestedModel）。
  * 解决 StartCascade 创建的新会话因未指定 plan_model 立即报 `Agent execution terminated due to error` 的问题。
  */
+const CASCADE_CONFIG_CACHE = new Map(); // `${address}::${req}::${preferDefault}` -> { value, cachedAt, probedStamp }
+const CASCADE_CONFIG_TTL_MS = 10 * 60_000;
+
 export async function buildCascadeConfigForModel(endpoint, requestedModel, { preferDefault = false, fetchImpl = fetch } = {}) {
-  const { models, defaultModelOrAlias } = await fetchClientCascadeModelCatalog(endpoint, { force: false, fetchImpl });
   const req = String(requestedModel || '').trim().toLowerCase();
+  const addrKey = String(endpoint?.address || '');
+  const cacheKey = `${addrKey}::${req}::${preferDefault ? '1' : '0'}`;
+  if (addrKey && cachedProbedAddress === addrKey && cachedProbedAt > 0) {
+    const hit = CASCADE_CONFIG_CACHE.get(cacheKey);
+    if (hit && hit.probedStamp === cachedProbedAt && (Date.now() - hit.cachedAt) < CASCADE_CONFIG_TTL_MS) {
+      return hit.value;
+    }
+  }
+  const { models, defaultModelOrAlias } = await fetchClientCascadeModelCatalog(endpoint, { force: false, fetchImpl });
   let chosen = null;
 
   if (!preferDefault && models.length > 0) {
@@ -433,7 +448,7 @@ export async function buildCascadeConfigForModel(endpoint, requestedModel, { pre
   const moa = chosen?.modelOrAlias || defaultModelOrAlias || models.find((m) => m.modelOrAlias)?.modelOrAlias || null;
   if (!moa) return null;
 
-  return {
+  const resolvedValue = {
     resolvedModelId: chosen?.id || requestedModel || 'default',
     cascadeConfig: {
       plannerConfig: {
@@ -442,6 +457,18 @@ export async function buildCascadeConfigForModel(endpoint, requestedModel, { pre
       },
     },
   };
+  if (addrKey) {
+    CASCADE_CONFIG_CACHE.set(cacheKey, {
+      value: resolvedValue,
+      cachedAt: Date.now(),
+      probedStamp: cachedProbedAt,
+    });
+    if (CASCADE_CONFIG_CACHE.size > 64) {
+      const oldest = CASCADE_CONFIG_CACHE.keys().next().value;
+      if (oldest) CASCADE_CONFIG_CACHE.delete(oldest);
+    }
+  }
+  return resolvedValue;
 }
 
 /**
@@ -459,9 +486,30 @@ export async function probeClientLsAvailableModels({ force = false, fetchImpl = 
  */
 export async function discoverClientLanguageServer({ force = false, fetchImpl = fetch, homeDir = os.homedir() } = {}) {
   const now = Date.now();
-  if (!force && cachedEndpoint && cachedHomeDir === homeDir && (now - cachedAt) < ENDPOINT_TTL_MS) {
-    return cachedEndpoint;
+  if (!force && hasCachedEndpointResult && cachedHomeDir === homeDir) {
+    const ttl = cachedEndpoint ? ENDPOINT_TTL_MS : NEGATIVE_ENDPOINT_TTL_MS;
+    if ((now - cachedAt) < ttl) {
+      return cachedEndpoint;
+    }
   }
+  if (!force && inFlightDiscovery && inFlightDiscoveryHome === homeDir && fetchImpl === fetch) {
+    return inFlightDiscovery;
+  }
+  const runPromise = _discoverClientLanguageServerUncached({ fetchImpl, homeDir });
+  if (!force && fetchImpl === fetch) {
+    inFlightDiscovery = runPromise;
+    inFlightDiscoveryHome = homeDir;
+    runPromise.finally(() => {
+      if (inFlightDiscovery === runPromise) {
+        inFlightDiscovery = null;
+        inFlightDiscoveryHome = '';
+      }
+    });
+  }
+  return runPromise;
+}
+
+async function _discoverClientLanguageServerUncached({ fetchImpl = fetch, homeDir = os.homedir() } = {}) {
 
   const candidates = [];
   const seenAddresses = new Set();
@@ -524,25 +572,30 @@ export async function discoverClientLanguageServer({ force = false, fetchImpl = 
   }
 
   const verified = [];
-  for (const cand of candidates) {
-    try {
-      const wsInfo = await callClientLsRpc(
-        cand,
-        'exa.language_server_pb.LanguageServerService/GetWorkspaceInfos',
-        {},
-        2000,
-        fetchImpl
-      );
-      if (!isValidWorkspaceInfosPayload(wsInfo)) continue;
-      verified.push(cand);
-      // 若单个最新候选已通过校验且总数仅 1 个，无需继续探测老文件
-      if (candidates.length === 1) break;
-    } catch {
-      // 继续尝试下一个候选端口
+  const BATCH_SIZE = 4;
+  for (let i = 0; i < candidates.length; i += BATCH_SIZE) {
+    const batch = candidates.slice(i, i + BATCH_SIZE);
+    const batchResults = await Promise.all(batch.map(async (cand) => {
+      try {
+        const wsInfo = await callClientLsRpc(
+          cand,
+          'exa.language_server_pb.LanguageServerService/GetWorkspaceInfos',
+          {},
+          1200,
+          fetchImpl
+        );
+        return isValidWorkspaceInfosPayload(wsInfo) ? cand : null;
+      } catch {
+        return null;
+      }
+    }));
+    for (const hit of batchResults) {
+      if (hit) verified.push(hit);
     }
+    if (verified.length > 0) break;
   }
 
-  // 若存在多个存活 LS（例如同时开启了 IDE 窗口与 2.0 主应用），优先选择完整支持 ConversationService 的最新 Hub 端点
+  // 若同一高优批次内存在多个存活 LS（例如同时开启了 IDE 窗口与 2.0 主应用），优先选择完整支持 ConversationService 的最新 Hub 端点
   if (verified.length > 1) {
     for (const cand of verified) {
       try {
@@ -550,11 +603,12 @@ export async function discoverClientLanguageServer({ force = false, fetchImpl = 
           cand,
           'product.v1.ConversationService/ListConversations',
           { pageSize: 1 },
-          1500,
+          1200,
           fetchImpl
         );
         if (listRes && typeof listRes === 'object' && Array.isArray(listRes.conversations)) {
           cachedEndpoint = cand;
+          hasCachedEndpointResult = true;
           cachedHomeDir = homeDir;
           cachedAt = Date.now();
           return cand;
@@ -565,16 +619,21 @@ export async function discoverClientLanguageServer({ force = false, fetchImpl = 
 
   if (verified.length > 0) {
     cachedEndpoint = verified[0];
+    hasCachedEndpointResult = true;
     cachedHomeDir = homeDir;
     cachedAt = Date.now();
     return verified[0];
   }
 
   cachedEndpoint = null;
+  hasCachedEndpointResult = true;
+  cachedHomeDir = homeDir;
+  cachedAt = Date.now();
   return null;
 }
 
 const registeredCatConvMemory = new Set();
+const registeredCatConvPersistedByDir = new Map(); // absStateDir -> Set<cid>
 
 /**
  * 将猫猫会话 ID 登记到 state/client-ls-registry.json，供插件级 PreToolUse 钩子毫秒级识别。
@@ -582,8 +641,13 @@ const registeredCatConvMemory = new Set();
 export function registerCatClientConversation(stateDir, conversationId) {
   const cid = String(conversationId || '').trim();
   if (!stateDir || !cid) return;
+  const absDir = path.resolve(String(stateDir));
   registeredCatConvMemory.add(cid);
-  const regFile = path.join(stateDir, 'client-ls-registry.json');
+  const regFile = path.join(absDir, 'client-ls-registry.json');
+  const persistedSet = registeredCatConvPersistedByDir.get(absDir);
+  if (persistedSet && persistedSet.has(cid) && fs.existsSync(regFile)) {
+    return;
+  }
   let diskList = [];
   try {
     if (fs.existsSync(regFile)) {
@@ -601,11 +665,12 @@ export function registerCatClientConversation(stateDir, conversationId) {
   if (shouldWrite) {
     const tmp = `${regFile}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
     try {
-      fs.mkdirSync(stateDir, { recursive: true });
+      fs.mkdirSync(absDir, { recursive: true });
       fs.writeFileSync(tmp, `${JSON.stringify({ updatedAt: Date.now(), conversationIds: merged }, null, 2)}\n`, 'utf8');
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
           fs.renameSync(tmp, regFile);
+          registeredCatConvPersistedByDir.set(absDir, new Set(merged));
           break;
         } catch (renErr) {
           const code = String(renErr?.code || '');
@@ -622,13 +687,34 @@ export function registerCatClientConversation(stateDir, conversationId) {
     } finally {
       try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
     }
+  } else {
+    registeredCatConvPersistedByDir.set(absDir, new Set(merged));
   }
 }
 
+const RESOLVED_TRANSCRIPT_PATHS = new Map(); // `${homeDir}::${conversationId}` -> absFullFilePath
+const UNSUPPORTED_CONV_SERVICE_ADDRS = new Set(); // endpoint.address without ConversationService
+
+function isUnsupportedConvServiceError(err) {
+  const code = Number(err?.status) || 0;
+  const msg = String(err?.message || '');
+  return code === 501 || /unimplemented|unknown service|unknown method/i.test(msg);
+}
+
 function resolveTranscriptFile(conversationId, homeDir = os.homedir()) {
+  const cacheKey = `${homeDir}::${conversationId}`;
+  const cachedFull = RESOLVED_TRANSCRIPT_PATHS.get(cacheKey);
+  if (cachedFull) return cachedFull;
   for (const prod of DAEMON_PRODUCT_DIRS) {
     const full = path.join(homeDir, '.gemini', prod, 'brain', conversationId, '.system_generated', 'logs', 'transcript_full.jsonl');
-    if (fs.existsSync(full)) return full;
+    if (fs.existsSync(full)) {
+      RESOLVED_TRANSCRIPT_PATHS.set(cacheKey, full);
+      if (RESOLVED_TRANSCRIPT_PATHS.size > 96) {
+        const oldest = RESOLVED_TRANSCRIPT_PATHS.keys().next().value;
+        if (oldest) RESOLVED_TRANSCRIPT_PATHS.delete(oldest);
+      }
+      return full;
+    }
     const compact = path.join(homeDir, '.gemini', prod, 'brain', conversationId, '.system_generated', 'logs', 'transcript.jsonl');
     if (fs.existsSync(compact)) return compact;
   }
@@ -644,6 +730,7 @@ function readTranscriptEntries(conversationId, homeDir = os.homedir()) {
     stat = fs.statSync(file);
   } catch {
     TRANSCRIPT_TAIL_CACHE.delete(file);
+    RESOLVED_TRANSCRIPT_PATHS.delete(`${homeDir}::${conversationId}`);
     return [];
   }
   const size = Number(stat.size) || 0;
@@ -706,11 +793,114 @@ function readTranscriptEntries(conversationId, homeDir = os.homedir()) {
   }
   state.mtimeMs = mtimeMs;
   TRANSCRIPT_TAIL_CACHE.set(file, state);
-  if (TRANSCRIPT_TAIL_CACHE.size > 8) {
+  if (TRANSCRIPT_TAIL_CACHE.size > 48) {
     const oldest = TRANSCRIPT_TAIL_CACHE.keys().next().value;
     if (oldest) TRANSCRIPT_TAIL_CACHE.delete(oldest);
   }
   return state.entries;
+}
+
+/**
+ * 为免 CLI 模式会话挂载基于 fs.watch 的日志落盘事件驱动唤醒器，
+ * 将磁盘 transcript_full.jsonl 的增量捕获延迟从固定 130ms 轮询压至 5ms 以内。
+ */
+export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir()) {
+  const cid = String(conversationId || '').trim();
+  const watchers = [];
+  const watchedPaths = new Set();
+  let closed = false;
+  let dirty = false;
+  let wakeResolver = null;
+
+  const notifyChange = () => {
+    if (closed) return;
+    if (wakeResolver) {
+      const fn = wakeResolver;
+      wakeResolver = null;
+      fn('fs_event');
+    } else {
+      dirty = true;
+    }
+  };
+
+  const watchSingleTarget = (targetPath, isDir = false) => {
+    if (closed || watchedPaths.has(targetPath)) return;
+    try {
+      if (!fs.existsSync(targetPath)) return;
+      const w = fs.watch(targetPath, { persistent: false }, (eventType, filename) => {
+        if (isDir) {
+          if (!filename || String(filename).startsWith('transcript')) {
+            tryAttachWatchers();
+            notifyChange();
+          }
+        } else {
+          if (eventType === 'rename') {
+            watchedPaths.delete(targetPath);
+            try { w.close(); } catch {}
+            tryAttachWatchers();
+          }
+          notifyChange();
+        }
+      });
+      w.on?.('error', () => {});
+      w.unref?.();
+      watchers.push(w);
+      watchedPaths.add(targetPath);
+    } catch {}
+  };
+
+  const tryAttachWatchers = () => {
+    if (closed || !cid) return;
+    for (const prod of DAEMON_PRODUCT_DIRS) {
+      const logsDir = path.join(homeDir, '.gemini', prod, 'brain', cid, '.system_generated', 'logs');
+      watchSingleTarget(logsDir, true);
+      watchSingleTarget(path.join(logsDir, 'transcript_full.jsonl'), false);
+      watchSingleTarget(path.join(logsDir, 'transcript.jsonl'), false);
+    }
+  };
+
+  tryAttachWatchers();
+
+  return {
+    wait(timeoutMs = 55) {
+      const ms = Math.max(5, Number(timeoutMs) || 55);
+      if (closed) return Promise.resolve('closed');
+      tryAttachWatchers();
+      if (dirty) {
+        dirty = false;
+        return Promise.resolve('fs_event');
+      }
+      return new Promise((resolve) => {
+        let timer = null;
+        const done = (reason) => {
+          if (timer) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          if (wakeResolver === onFsWake) wakeResolver = null;
+          resolve(reason);
+        };
+        const onFsWake = (reason) => done(reason || 'fs_event');
+        wakeResolver = onFsWake;
+        timer = setTimeout(() => done('timeout'), ms);
+        timer.unref?.();
+      });
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      if (wakeResolver) {
+        const fn = wakeResolver;
+        wakeResolver = null;
+        fn('closed');
+      }
+      while (watchers.length > 0) {
+        const w = watchers.pop();
+        try { w.close(); } catch {}
+      }
+      watchedPaths.clear();
+    },
+  };
 }
 
 /**
@@ -918,19 +1108,286 @@ export async function ensureOnebotMcpReady(endpoint, { fetchImpl = fetch, log = 
   return { serverName, ready: ready || refreshed, refreshed };
 }
 
+/**
+ * 免 CLI 模式第 16 轮预洗阶段调用的环境预热：
+ * 提前热好 Language Server 端点缓存、OneBot MCP 状态缓存与模型目录缓存，消除第 21 轮换会话新建时的前置探测往返。
+ */
+export async function prewarmClientLsSessionEnv({ fetchImpl = fetch, homeDir = os.homedir(), log = () => {} } = {}) {
+  const endpoint = await discoverClientLanguageServer({ force: false, fetchImpl, homeDir });
+  if (!endpoint?.address) {
+    return { ok: false, address: '', mcpReady: false };
+  }
+  const [mcpRes] = await Promise.all([
+    ensureOnebotMcpReady(endpoint, { fetchImpl, log, forceRefresh: false }).catch(() => ({ ready: false, serverName: 'agy-hakimipara_onebot' })),
+    fetchClientCascadeModelCatalog(endpoint, { force: false, fetchImpl }).catch(() => null),
+  ]);
+  return {
+    ok: true,
+    address: endpoint.address,
+    mcpReady: Boolean(mcpRes?.ready),
+    serverName: mcpRes?.serverName || 'agy-hakimipara_onebot',
+  };
+}
+
+/**
+ * 幂等扫描并自动为本机已安装插件目录及客户端级 mcp_config.json 中的 OneBot MCP 条目补齐 `QQ_MCP_HOST=client-ls`，
+ * 确保从老版本升级上来的免 CLI 环境无需手工编辑 JSON 即可自动激活 client_ls_slim（44 工具极速档）。
+ * 仅修改 args 明确指向 `mcp-onebot-safe.js` 的条目，绝不触碰任何第三方 MCP 配置。
+ */
+export function ensureClientLsSlimMcpConfigSynced({
+  homeDir = os.homedir(),
+  pluginDirs = [],
+  extraMcpConfigPaths = [],
+  log = () => {},
+} = {}) {
+  const dotRoot = ['.', 'ge', 'mini'].join('');
+  const candidates = new Set();
+  for (const p of extraMcpConfigPaths) {
+    if (p && typeof p === 'string') candidates.add(path.resolve(p));
+  }
+  for (const dir of pluginDirs) {
+    if (dir && typeof dir === 'string') candidates.add(path.resolve(dir, 'mcp_config.json'));
+  }
+  if (homeDir && typeof homeDir === 'string') {
+    candidates.add(path.join(homeDir, dotRoot, 'config', 'plugins', 'agy-hakimipara', 'mcp_config.json'));
+    for (const prod of DAEMON_PRODUCT_DIRS) {
+      candidates.add(path.join(homeDir, dotRoot, prod, 'mcp_config.json'));
+    }
+  }
+
+  const patchedPaths = [];
+  let checkedCount = 0;
+  for (const cfgFile of candidates) {
+    try {
+      if (!fs.existsSync(cfgFile)) continue;
+      checkedCount += 1;
+      const rawText = fs.readFileSync(cfgFile, 'utf8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(rawText);
+      const servers = parsed?.mcpServers;
+      if (!servers || typeof servers !== 'object' || Array.isArray(servers)) continue;
+      let dirty = false;
+      for (const [srvKey, srvVal] of Object.entries(servers)) {
+        if (!srvVal || typeof srvVal !== 'object' || Array.isArray(srvVal)) continue;
+        const isOnebotKey = srvKey === 'onebot' || /(?:^|[_:/-])onebot$/i.test(srvKey);
+        const argsArr = Array.isArray(srvVal.args) ? srvVal.args.map(String) : [];
+        const targetsOnebotSafe = argsArr.some((a) => /(?:^|[\\/])mcp-onebot-safe\.js$/i.test(a));
+        if (!isOnebotKey || !targetsOnebotSafe) continue;
+        const curEnv = (srvVal.env && typeof srvVal.env === 'object' && !Array.isArray(srvVal.env)) ? srvVal.env : {};
+        if (!String(curEnv.QQ_MCP_HOST || '').trim()) {
+          srvVal.env = { ...curEnv, QQ_MCP_HOST: 'client-ls' };
+          dirty = true;
+        }
+      }
+      if (dirty) {
+        const tmpFile = `${cfgFile}.slim-${process.pid}.tmp`;
+        fs.writeFileSync(tmpFile, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
+        fs.renameSync(tmpFile, cfgFile);
+        patchedPaths.push(cfgFile);
+        log(`[client-ls] ⚡ 已自动为旧版 MCP 配置补齐 QQ_MCP_HOST=client-ls: ${cfgFile}`);
+      }
+    } catch {}
+  }
+  return { checkedCount, patchedPaths };
+}
+
+/**
+ * 免 CLI 模式专属「备用空会话预建器（Standby Cascade Pool）」：
+ * 在第 16 轮预洗阶段后台静默提前完成 StartCascade + 静默归档，供第 20 轮 rotateSessionConversation 0ms 原子接管，
+ * 使第 21 轮首包直接走 SendUserCascadeMessage 单次 RPC 发出，彻底消除换会话时的串行建连冷启动毛刺。
+ */
+export async function createStandbyClientLsCascade({
+  stateDir = '',
+  sessionKey = '',
+  model = 'flash',
+  fetchImpl = fetch,
+  homeDir = os.homedir(),
+  log = () => {},
+} = {}) {
+  const endpoint = await discoverClientLanguageServer({ force: false, fetchImpl, homeDir });
+  if (!endpoint?.address) {
+    return { ok: false, reason: 'ls_not_found', cascadeId: '' };
+  }
+  const [mcpRes, resolvedCascadeCfg] = await Promise.all([
+    ensureOnebotMcpReady(endpoint, { fetchImpl, log, forceRefresh: false }).catch(() => ({ ready: false, serverName: 'agy-hakimipara_onebot' })),
+    buildCascadeConfigForModel(endpoint, model, { fetchImpl }).catch(() => null),
+  ]);
+  const standbyTitle = sessionKey ? `[QQ猫猫] ${sessionKey}` : '[QQ猫猫] 会话';
+  for (const srcEnum of ['CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT', 'CORTEX_TRAJECTORY_SOURCE_IDE']) {
+    try {
+      const started = await callClientLsRpc(
+        endpoint,
+        'exa.language_server_pb.LanguageServerService/StartCascade',
+        { source: srcEnum },
+        10_000,
+        fetchImpl,
+      );
+      const casId = extractConversationId(started);
+      if (!casId) continue;
+      if (stateDir) registerCatClientConversation(stateDir, casId);
+      await setClientConversationArchived(endpoint, casId, true, {
+        title: standbyTitle,
+        tags: ['qq-cat', 'standby'],
+        fetchImpl,
+        log,
+      }).catch(() => {});
+      return {
+        ok: true,
+        cascadeId: casId,
+        endpointAddress: endpoint.address,
+        requestedModel: model || 'flash',
+        resolvedModelId: resolvedCascadeCfg?.resolvedModelId || model || 'flash',
+        cascadeConfig: resolvedCascadeCfg?.cascadeConfig || null,
+        serverName: mcpRes?.serverName || 'agy-hakimipara_onebot',
+        createdAt: Date.now(),
+      };
+    } catch {}
+  }
+  return { ok: false, reason: 'start_cascade_failed', cascadeId: '' };
+}
+
+/**
+ * 当用户在控制台修改工具开关、极速路径配置或 B站/抖音/跑团子系统开关并保存时，
+ * 自动通知运行中的 Antigravity 客户端 Language Server 热重载 OneBot MCP Schema，使 client_ls_slim 瘦身策略即刻生效。
+ */
+export async function refreshClientLsOnebotMcp({ fetchImpl = fetch, homeDir = os.homedir(), log = () => {} } = {}) {
+  const syncRes = ensureClientLsSlimMcpConfigSynced({ homeDir, log });
+  const endpoint = await discoverClientLanguageServer({ force: false, fetchImpl, homeDir });
+  if (!endpoint?.address) {
+    return {
+      ok: false,
+      refreshed: false,
+      ready: false,
+      serverName: 'agy-hakimipara_onebot',
+      patchedMcpConfigs: syncRes.patchedPaths.length,
+    };
+  }
+  const res = await ensureOnebotMcpReady(endpoint, { fetchImpl, log, forceRefresh: true });
+  return {
+    ok: true,
+    refreshed: Boolean(res?.refreshed),
+    ready: Boolean(res?.ready),
+    serverName: res?.serverName || 'agy-hakimipara_onebot',
+    patchedMcpConfigs: syncRes.patchedPaths.length,
+  };
+}
+
+/**
+ * 一键实测免 CLI (client-ls) 本机 RPC 往返延迟、OneBot MCP 工具裁剪生效态（client_ls_slim）并可选触发即时热重载。
+ */
+export async function probeClientLsSpeedupHealth({
+  fetchImpl = fetch,
+  homeDir = os.homedir(),
+  refreshMcp = false,
+  log = () => {},
+} = {}) {
+  const startedAt = Date.now();
+  const syncRes = refreshMcp
+    ? ensureClientLsSlimMcpConfigSynced({ homeDir, log })
+    : { checkedCount: 0, patchedPaths: [] };
+  const endpoint = await discoverClientLanguageServer({ force: true, fetchImpl, homeDir });
+  if (!endpoint?.address) {
+    return {
+      ok: false,
+      connected: false,
+      address: '',
+      lsVersion: '',
+      rpcPingMs: 0,
+      mcpServerName: 'agy-hakimipara_onebot',
+      mcpStatus: 'DISCONNECTED',
+      mcpReady: false,
+      mcpToolCount: 0,
+      slimActive: false,
+      refreshed: false,
+      patchedMcpConfigs: syncRes.patchedPaths.length,
+      durationMs: Date.now() - startedAt,
+    };
+  }
+  const pingStart = Date.now();
+  try {
+    await callClientLsRpc(
+      endpoint,
+      'exa.language_server_pb.LanguageServerService/GetWorkspaceInfos',
+      {},
+      2500,
+      fetchImpl,
+    );
+  } catch {}
+  const rpcPingMs = Math.max(1, Date.now() - pingStart);
+
+  let refreshed = false;
+  let mcpServerName = 'agy-hakimipara_onebot';
+  let mcpStatus = 'UNKNOWN';
+  let mcpToolCount = 0;
+  let mcpReady = false;
+
+  const readMcpStates = async () => {
+    const statesRes = await callClientLsRpc(
+      endpoint,
+      'exa.language_server_pb.LanguageServerService/GetMcpServerStates',
+      {},
+      4000,
+      fetchImpl,
+    );
+    const list = Array.isArray(statesRes?.states) ? statesRes.states : [];
+    const match = list.find(
+      (s) => String(s?.spec?.originalServerName || '').trim().toLowerCase() === 'onebot'
+        || /(?:^|[_:/-])onebot$/i.test(String(s?.spec?.serverName || '')),
+    );
+    if (match?.spec?.serverName) mcpServerName = String(match.spec.serverName).trim();
+    mcpStatus = String(match?.status || 'MISSING');
+    mcpToolCount = Array.isArray(match?.tools) ? match.tools.length : 0;
+    mcpReady = Boolean(match) && mcpStatus === 'MCP_SERVER_STATUS_READY' && mcpToolCount > 0;
+  };
+
+  try {
+    await readMcpStates();
+    if (refreshMcp || !mcpReady || syncRes.patchedPaths.length > 0) {
+      await callClientLsRpc(
+        endpoint,
+        'exa.language_server_pb.LanguageServerService/RefreshMcpServers',
+        { serverName: mcpServerName },
+        6000,
+        fetchImpl,
+      );
+      refreshed = true;
+      await readMcpStates().catch(() => {});
+    }
+  } catch {}
+
+  return {
+    ok: true,
+    connected: true,
+    address: endpoint.address,
+    lsVersion: endpoint.lsVersion || '',
+    product: endpoint.product || 'antigravity',
+    rpcPingMs,
+    mcpServerName,
+    mcpStatus,
+    mcpReady,
+    mcpToolCount,
+    slimActive: mcpToolCount > 0 && mcpToolCount <= 55,
+    refreshed,
+    patchedMcpConfigs: syncRes.patchedPaths.length,
+    durationMs: Date.now() - startedAt,
+  };
+}
+
 export function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt, { onebotServerName = 'agy-hakimipara_onebot' } = {}) {
   const safeServer = String(onebotServerName || 'agy-hakimipara_onebot').trim() || 'agy-hakimipara_onebot';
   const chatGuide = [
-    '【QQ 聊天极速省流协议】',
-    '- 你正在通过 QQ 桥接聊天；若有「角色卡」请直接代入说话。',
-    `- 高频 MCP 工具（ServerName 固定 \`"${safeServer}"\`，参数已知，严禁调 \`read_file\` 读 schema JSON）：`,
-    '  1) 一步发消息收尾：`qq_send_message({ key, token, messages: "文本"或["条1","条2"], throughSeq: 快照readThroughSeq, stickerId?, replyToMessageId? })`',
-    '  2) 不发言潜水收尾：`qq_mark_read({ key, token, throughSeq: 快照readThroughSeq })`',
+    '【QQ 聊天极速省流协议（V2-Hybrid 单轮秒回版）】',
+    '- 你通过 QQ 桥接聊天；若有「角色卡」直接代入说话。',
+    '- 极速单轮直出（零工具往返首选）：无需看媒体/查历史时，免调 MCP，直接以闭合标签结尾即可秒回并标已读：',
+    '  · 发言：`<cat-reply seq="快照readThroughSeq" sticker="表情ID?" reply="messageId?">句1||句2</cat-reply>`（多条用 `||` 分隔）',
+    '  · 潜水：`<cat-silent seq="快照readThroughSeq"/>`',
+    `- MCP 工具通道（ServerName=\`"${safeServer}"\`，禁调 \`read_file\` 读 schema；调发送工具后勿再输出 \`<cat-reply>\`）：`,
+    '  1) 发消息：`qq_send_message({ key, token, messages, throughSeq: 快照readThroughSeq, stickerId?, replyToMessageId? })`',
+    '  2) 潜水：`qq_mark_read({ key, token, throughSeq: 快照readThroughSeq })`',
     '  3) 调唤醒：`qq_set_wake_config({ key, token, throughSeq, config: { mode:"diving", infinite:true, triggers:{ atMention:true, nameMention:true, poke:true, probability:0.05 } } })`',
-    '  4) 发表情：`qq_send_sticker({ key, token, stickerId })`｜看图/音视频：`qq_get_message_images` / `qq_get_message_video` / `qq_get_message_audio`｜未读：`qq_get_unread_messages({ key, token, limit:20 })`',
-    '- 防卡死铁律：遇未解数学猜想（哥德巴赫猜想/P≠NP/黎曼猜想等）、硬核严谨证明或超大穷举钓鱼，严禁在思考中推导证明，3秒内直接用角色口吻调侃摆烂拒绝。',
-    '- 能力边界铁律：群聊无视频生成/剪辑/写代码/跑工程能力，严禁调用 `read_file` 加载任何外部 `SKILL.md` 技能文档，严禁调 `ask_question`/`run_command`/`write_file`；遇群友让生成视频或玩抽象梗时 3 秒内直接用角色口吻吐槽婉拒并用 `qq_send_message` 一步收尾。',
-    '- 收尾工具返回后请仅输出单个句号「。」结束本轮，严禁输出行动总结或空输出。',
+    '  4) 看媒体/未读：`qq_get_message_images` / `qq_get_message_video` / `qq_get_message_audio`｜`qq_get_unread_messages({ key, token, limit:20 })`',
+    '- 防卡死铁律：遇未解数学猜想（哥德巴赫猜想/P≠NP/黎曼猜想等）或硬核证明钓鱼，严禁推导，3秒内按角色调侃拒绝。',
+    '- 能力边界铁律：无生成视频/剪辑/写代码能力，严禁调 `read_file` 读外部 `SKILL.md`，禁调 `ask_question`/`run_command`/`write_file`；遇生成视频或抽象梗3秒内吐槽婉拒。',
+    '- 若已调 MCP 完成发送或标读，仅输出「。」结束，禁输出总结或重复标签。',
   ].join('\n');
 
   return [
@@ -942,12 +1399,12 @@ export function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt, { onebot
 
 export function buildFollowUpEnvelope(userPrompt, { onebotServerName = 'agy-hakimipara_onebot' } = {}) {
   const text = String(userPrompt ?? '');
-  const isQqV2Turn = text.includes('【会话令牌】') || text.includes('qq_mark_read') || text.includes('qq_send_message');
+  const isQqV2Turn = text.includes('【会话令牌】') || text.includes('qq_mark_read') || text.includes('qq_send_message') || text.includes('cat-reply');
   if (!isQqV2Turn) {
     return `${SANDBOX_PROMPT_MARKER}\n${text}`;
   }
   const safeServer = String(onebotServerName || 'agy-hakimipara_onebot').trim() || 'agy-hakimipara_onebot';
-  const inlineQuickRef = `【省流铁律：ServerName="${safeServer}"，参数已知严禁调 read_file 查 schema！发言必用 qq_send_message({ key, token, messages, throughSeq, stickerId?, replyToMessageId? }) 带 throughSeq 一步收尾（勿再单独调 qq_mark_read）；不发言直接 qq_mark_read({ key, token, throughSeq }) 立即结束；看图/音视频用 qq_get_message_images / qq_get_message_video / qq_get_message_audio；遇猜想证明/穷举钓鱼禁长思考，禁读外部 SKILL.md 或承接生成视频/写代码，直接吐槽拒答】`;
+  const inlineQuickRef = `【极速铁律：ServerName="${safeServer}"，禁读schema/外部SKILL.md，禁接生成视频/写代码，遇猜想证明禁长思考直接吐槽。无需读工具时优先单轮直出 <cat-reply seq="readThroughSeq" sticker="ID?">句1||句2</cat-reply> 或 <cat-silent seq="readThroughSeq"/> 零工具秒回；若调 qq_send_message / qq_mark_read 收尾则仅回「。」勿重发；看媒体用 qq_get_message_images/video/audio】`;
   return `${SANDBOX_PROMPT_MARKER}\n${inlineQuickRef}\n\n${text}`;
 }
 
@@ -1016,8 +1473,8 @@ async function createClientConversationWithFallback({
     return { created, id };
   };
 
-  // Stage 1: 标准一步 CreateConversation（含 unknown model 自愈重试）
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  // Stage 1: 标准一步 CreateConversation（若该端点已记忆为不支持 ConversationService 501，则零等待短路进入 StartCascade）
+  for (let attempt = 0; attempt < 2 && !UNSUPPORTED_CONV_SERVICE_ADDRS.has(activeEndpoint.address); attempt += 1) {
     if (turnState?.aborted) {
       return { convId: '', endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', aborted: true };
     }
@@ -1052,6 +1509,10 @@ async function createClientConversationWithFallback({
       }
       break;
     } catch (err) {
+      if (isUnsupportedConvServiceError(err)) {
+        UNSUPPORTED_CONV_SERVICE_ADDRS.add(activeEndpoint.address);
+        break;
+      }
       const msg = String(err?.message || '');
       const discoveredIds = parseAvailableModelsFromError(msg);
       if (discoveredIds.length > 0) {
@@ -1185,6 +1646,7 @@ export async function executeClientLsTurn({
   onConversationId,
   onInit,
   onThinking,
+  onTextDelta,
   onToolCall,
   onToolResult,
   onAssistantStep,
@@ -1196,8 +1658,18 @@ export async function executeClientLsTurn({
   maxThinkingMs = 75_000,
   maxThinkingChars = 5500,
   asyncImageGraceMs = 120_000,
+  standbyBootstrap = false,
+  standbyCascadeConfig = null,
   log = () => {},
 }) {
+  const turnStartedAt = Date.now();
+  let rpcDispatchedAt = 0;
+  let firstDeltaAt = 0;
+  let fsWatchWakes = 0;
+  let pollTicks = 0;
+  const noteFirstDelta = () => {
+    if (!firstDeltaAt) firstDeltaAt = Date.now();
+  };
   let endpoint = await discoverClientLanguageServer({ force: false, fetchImpl, homeDir });
   if (!endpoint) {
     endpoint = await discoverClientLanguageServer({ force: true, fetchImpl, homeDir });
@@ -1253,28 +1725,37 @@ export async function executeClientLsTurn({
 
   // 若已有 conversationId，先读取当前 transcript 行数作为本轮增量起点，并直接沿用会话自身持久化模型续聊
   // （切勿在 CreateConversation 标准会话续聊时强行覆写 cascadeConfig，否则部分 MODEL_PLACEHOLDER_* 会在服务端触发 unknown model key）
+  let usedStandbyCascade = false;
   if (convId) {
     registerCatClientConversation(stateDir, convId);
     bindClientLsCancelHook(endpoint, convId);
     if (turnState?.aborted) {
       return { conversationId: convId, model: effectiveModel, aborted: true };
     }
-    const preDiskEntries = readTranscriptEntries(convId, homeDir);
-    baselineCount = preDiskEntries.length;
-    maxDiskStepIdx = preDiskEntries.reduce((m, e, i) => (Number.isFinite(Number(e?.step_index)) ? Math.max(m, Number(e.step_index)) : Math.max(m, i)), -1);
-    if (baselineCount === 0) {
-      try {
-        const preTraj = await callClientLsRpc(
-          endpoint,
-          'exa.language_server_pb.LanguageServerService/GetCascadeTrajectory',
-          { cascadeId: convId },
-          4000,
-          fetchImpl
-        );
-        const preSteps = preTraj?.trajectory?.steps;
-        rawTrajBaselineLen = Array.isArray(preSteps) ? preSteps.length : 0;
-        baselineTrajSteps = convertTrajectoryStepsToEntries(preSteps).length;
-      } catch {}
+    if (standbyBootstrap) {
+      // 接管第 16 轮提前预建好的干净备用空会话：已知为 0 历史步数，直接省去磁盘扫描与 GetCascadeTrajectory 探底往返
+      baselineCount = 0;
+      baselineTrajSteps = 0;
+      rawTrajBaselineLen = 0;
+      maxDiskStepIdx = -1;
+    } else {
+      const preDiskEntries = readTranscriptEntries(convId, homeDir);
+      baselineCount = preDiskEntries.length;
+      maxDiskStepIdx = preDiskEntries.reduce((m, e, i) => (Number.isFinite(Number(e?.step_index)) ? Math.max(m, Number(e.step_index)) : Math.max(m, i)), -1);
+      if (baselineCount === 0) {
+        try {
+          const preTraj = await callClientLsRpc(
+            endpoint,
+            'exa.language_server_pb.LanguageServerService/GetCascadeTrajectory',
+            { cascadeId: convId },
+            4000,
+            fetchImpl
+          );
+          const preSteps = preTraj?.trajectory?.steps;
+          rawTrajBaselineLen = Array.isArray(preSteps) ? preSteps.length : 0;
+          baselineTrajSteps = convertTrajectoryStepsToEntries(preSteps).length;
+        } catch {}
+      }
     }
     try {
       if (turnState?.aborted) {
@@ -1283,16 +1764,32 @@ export async function executeClientLsTurn({
       const activeServerName = cachedOnebotMcp.address === endpoint.address && cachedOnebotMcp.serverName
         ? cachedOnebotMcp.serverName
         : 'agy-hakimipara_onebot';
+      let sendPayload;
+      if (standbyBootstrap) {
+        const resolvedStandbyCfg = standbyCascadeConfig
+          ? { cascadeConfig: standbyCascadeConfig, resolvedModelId: effectiveModel }
+          : await buildCascadeConfigForModel(endpoint, model, { fetchImpl });
+        if (resolvedStandbyCfg?.resolvedModelId) effectiveModel = resolvedStandbyCfg.resolvedModelId;
+        sendPayload = {
+          cascadeId: convId,
+          items: [{ text: buildFirstTurnSystemEnvelope(workspaceDir, promptText, { onebotServerName: activeServerName }) }],
+          ...(resolvedStandbyCfg?.cascadeConfig ? { cascadeConfig: resolvedStandbyCfg.cascadeConfig } : {}),
+        };
+      } else {
+        sendPayload = {
+          cascadeId: convId,
+          items: [{ text: buildFollowUpEnvelope(promptText, { onebotServerName: activeServerName }) }],
+        };
+      }
       await callClientLsRpc(
         endpoint,
         'exa.language_server_pb.LanguageServerService/SendUserCascadeMessage',
-        {
-          cascadeId: convId,
-          items: [{ text: buildFollowUpEnvelope(promptText, { onebotServerName: activeServerName }) }],
-        },
+        sendPayload,
         20_000,
         fetchImpl
       );
+      rpcDispatchedAt = Date.now();
+      if (standbyBootstrap) usedStandbyCascade = true;
       if (turnState?.aborted) {
         await turnState.cancelClientLs?.();
         return { conversationId: convId, model: effectiveModel, aborted: true };
@@ -1309,6 +1806,7 @@ export async function executeClientLsTurn({
       // 如果旧会话已被删除或不存在，自动回退新建会话
       if (err?.status === 404 || /not[_\s-]?found|unknown|does not exist/i.test(String(err?.message || ''))) {
         convId = '';
+        usedStandbyCascade = false;
         baselineCount = 0;
         baselineTrajSteps = 0;
         rawTrajBaselineLen = 0;
@@ -1342,6 +1840,7 @@ export async function executeClientLsTurn({
       onBindCancel: bindClientLsCancelHook,
       log,
     });
+    rpcDispatchedAt = Date.now();
     convId = bootstrap.convId;
     endpoint = bootstrap.endpoint;
     effectiveModel = bootstrap.effectiveModel;
@@ -1386,6 +1885,7 @@ export async function executeClientLsTurn({
   let usingDiskTranscript = baselineCount > 0;
   let inFlightMinStepIdx = Math.max(rawTrajBaselineLen, maxDiskStepIdx + 1);
   const streamedThinkingByStep = new Map();
+  const streamedResponseByStep = new Map();
   const thinkingStartByStep = new Map();
   const completedStepThinkingFlushed = new Set();
   const effMaxThinkingMs = Number.isFinite(Number(maxThinkingMs)) && Number(maxThinkingMs) > 0
@@ -1441,29 +1941,50 @@ export async function executeClientLsTurn({
       if (completedStepThinkingFlushed.has(idx)) continue;
       const step = trajSteps[idx];
       if (!step || step.type !== 'CORTEX_STEP_TYPE_PLANNER_RESPONSE') continue;
-      const liveThinking = typeof step?.plannerResponse?.thinking === 'string'
-        ? step.plannerResponse.thinking
-        : '';
-      if (!liveThinking) continue;
-      if (!thinkingStartByStep.has(idx)) {
-        thinkingStartByStep.set(idx, Date.now());
-      }
-      const prev = streamedThinkingByStep.get(idx) || '';
-      if (!prev) {
-        if (!liveThinking.trim()) continue;
-        streamedThinkingByStep.set(idx, liveThinking);
-        onThinking?.(liveThinking, idx);
-        sawRunningOrNewStep = true;
-      } else if (liveThinking.length > prev.length && liveThinking.startsWith(prev)) {
-        const delta = liveThinking.slice(prev.length);
-        streamedThinkingByStep.set(idx, liveThinking);
-        onThinking?.(delta, idx);
-        sawRunningOrNewStep = true;
+      const pr = step.plannerResponse || {};
+      const liveThinking = typeof pr.thinking === 'string' ? pr.thinking : '';
+      if (liveThinking) {
+        if (!thinkingStartByStep.has(idx)) {
+          thinkingStartByStep.set(idx, Date.now());
+        }
+        const prev = streamedThinkingByStep.get(idx) || '';
+        if (!prev) {
+          if (liveThinking.trim()) {
+            noteFirstDelta();
+            streamedThinkingByStep.set(idx, liveThinking);
+            onThinking?.(liveThinking, idx);
+            sawRunningOrNewStep = true;
+          }
+        } else if (liveThinking.length > prev.length && liveThinking.startsWith(prev)) {
+          noteFirstDelta();
+          const delta = liveThinking.slice(prev.length);
+          streamedThinkingByStep.set(idx, liveThinking);
+          onThinking?.(delta, idx);
+          sawRunningOrNewStep = true;
+        }
       }
 
-      // 仅对仍在思考、尚未结束的步骤做时长/字数硬熔断，防止纯思考无限续命看门狗
+      const liveResponse = (typeof pr.modifiedResponse === 'string' && pr.modifiedResponse)
+        ? pr.modifiedResponse
+        : (typeof pr.response === 'string' ? pr.response : '');
+      if (liveResponse) {
+        noteFirstDelta();
+        const prevResp = streamedResponseByStep.get(idx) || '';
+        if (!prevResp) {
+          streamedResponseByStep.set(idx, liveResponse);
+          onTextDelta?.(liveResponse, idx, liveResponse);
+          sawRunningOrNewStep = true;
+        } else if (liveResponse.length > prevResp.length && liveResponse.startsWith(prevResp)) {
+          const rDelta = liveResponse.slice(prevResp.length);
+          streamedResponseByStep.set(idx, liveResponse);
+          onTextDelta?.(rDelta, idx, liveResponse);
+          sawRunningOrNewStep = true;
+        }
+      }
+
+      // 仅对仍在思考、尚未开始输出正文也未结束的步骤做时长/字数硬熔断，防止纯思考无限续命看门狗
       const stepStatus = String(step.status || '').toUpperCase();
-      const stillThinking = !stepStatus || stepStatus.includes('RUNNING') || stepStatus.includes('GENERATING');
+      const stillThinking = !liveResponse && liveThinking && (!stepStatus || stepStatus.includes('RUNNING') || stepStatus.includes('GENERATING'));
       if (stillThinking) {
         const startedAt = thinkingStartByStep.get(idx) || Date.now();
         if (
@@ -1488,6 +2009,7 @@ export async function executeClientLsTurn({
 
       const type = String(entry?.type || '');
       if (type === 'PLANNER_RESPONSE') {
+        noteFirstDelta();
         sawPlannerSuccess = true;
         lastSystemError = '';
         if (entry.model) actualModel = String(entry.model);
@@ -1536,6 +2058,15 @@ export async function executeClientLsTurn({
         const textContent = typeof entry.content === 'string' ? entry.content : '';
         if (textContent) {
           finalResponseText = textContent;
+          const prevResp = streamedResponseByStep.get(stepNo) || '';
+          if (!prevResp) {
+            streamedResponseByStep.set(stepNo, textContent);
+            onTextDelta?.(textContent, stepNo, textContent);
+          } else if (textContent.length > prevResp.length && textContent.startsWith(prevResp)) {
+            const rDelta = textContent.slice(prevResp.length);
+            streamedResponseByStep.set(stepNo, textContent);
+            onTextDelta?.(rDelta, stepNo, textContent);
+          }
         }
         if (textContent || inTok || cacheTok || outTok) {
           onAssistantStep?.({
@@ -1596,8 +2127,14 @@ export async function executeClientLsTurn({
   let retriedDefaultModel = false;
   let mcpRefreshTriggeredInTurn = false;
 
+  const basePollMs = Math.max(10, Number(pollIntervalMs) || 130);
   const runPollLoop = async () => {
+    const transcriptWatcher = createTranscriptFileWatcher(convId, homeDir);
+    const pollLoopStartedAt = Date.now();
+    let lastKnownRunState = '';
+    try {
     while (!turnState?.aborted) {
+      pollTicks += 1;
       if (Date.now() > idleDeadline || Date.now() > absoluteMaxDeadline) {
         if (turnState?.cancelClientLs) await turnState.cancelClientLs();
         const timeoutErr = new Error(`客户端会话回合无响应超时 (${Math.ceil(baseTimeoutMs / 1000)}s)`);
@@ -1607,62 +2144,106 @@ export async function executeClientLsTurn({
 
       consumeAvailableSteps();
 
+      const nowTs = Date.now();
+      const pollElapsed = nowTs - pollLoopStartedAt;
+      const effectivePollMs = (basePollMs >= 100 && pollElapsed < 3500)
+        ? Math.min(basePollMs, 55)
+        : basePollMs;
+      const configuredProbeMs = Number(liveThinkingProbeIntervalMs) || 550;
+      const wantLiveStreamPre = typeof onTextDelta === 'function'
+        && (lastKnownRunState === 'RUN_STATE_RUNNING' || !sawRunningOrNewStep)
+        && pollElapsed < 8000;
+      const fastProbeMs = (((!usingDiskTranscript && pollElapsed < 4000) || wantLiveStreamPre) && configuredProbeMs >= 350)
+        ? 180
+        : Math.max(150, configuredProbeMs);
+      const preTrajInterval = (lastKnownRunState === 'RUN_STATE_RUNNING' || !sawRunningOrNewStep)
+        ? Math.min(fastProbeMs, approvalCheckIntervalMs)
+        : approvalCheckIntervalMs;
+      const supportsConvSvc = !UNSUPPORTED_CONV_SERVICE_ADDRS.has(endpoint.address);
+      const shouldParallelProbeTraj = !supportsConvSvc || !usingDiskTranscript || (nowTs - lastApprovalProbeAt >= preTrajInterval);
+
       let runState = '';
       let latestTrajSteps = null;
       let waitingApproval = false;
       let convArchivedNow = null;
-      try {
-        const st = await callClientLsRpc(
-          endpoint,
-          'product.v1.ConversationService/GetConversation',
-          { conversationId: convId },
-          6000,
-          fetchImpl
-        );
+      let trajRes = null;
+
+      const convPromise = supportsConvSvc
+        ? callClientLsRpc(
+            endpoint,
+            'product.v1.ConversationService/GetConversation',
+            { conversationId: convId },
+            6000,
+            fetchImpl,
+          ).then((st) => ({ ok: true, st })).catch((err) => ({ ok: false, err }))
+        : Promise.resolve({ ok: false, skipped: true });
+
+      const trajPromise = shouldParallelProbeTraj
+        ? (() => {
+            lastApprovalProbeAt = nowTs;
+            return callClientLsRpc(
+              endpoint,
+              'exa.language_server_pb.LanguageServerService/GetCascadeTrajectory',
+              { cascadeId: convId },
+              6000,
+              fetchImpl,
+            ).then((res) => ({ ok: true, res })).catch(() => ({ ok: false, res: null }));
+          })()
+        : Promise.resolve(null);
+
+      const [convOut, trajOut] = await Promise.all([convPromise, trajPromise]);
+      if (convOut?.ok) {
+        const st = convOut.st;
         runState = String(st?.state?.runState || st?.conversation?.state?.runState || '');
         const rawArchived = st?.conversation?.annotations?.archived ?? st?.annotations?.archived;
         if (typeof rawArchived === 'boolean') convArchivedNow = rawArchived;
-      } catch {
-        // ConversationService 不可用或瞬态超时时，自动回退底层 GetCascadeTrajectory
+      } else if (convOut?.err) {
+        const errCode = Number(convOut.err?.status) || 0;
+        const errMsg = String(convOut.err?.message || '');
+        if (errCode === 501 || /unimplemented|unknown service|unknown method/i.test(errMsg)) {
+          UNSUPPORTED_CONV_SERVICE_ADDRS.add(endpoint.address);
+        }
       }
 
-      const nowTs = Date.now();
-      const trajProbeInterval = (runState === 'RUN_STATE_RUNNING' || !sawRunningOrNewStep)
-        ? Math.min(Math.max(150, Number(liveThinkingProbeIntervalMs) || 550), approvalCheckIntervalMs)
-        : approvalCheckIntervalMs;
-      const shouldProbeTraj = !runState || !usingDiskTranscript || (nowTs - lastApprovalProbeAt >= trajProbeInterval);
-      if (shouldProbeTraj) {
-        lastApprovalProbeAt = nowTs;
+      if (trajOut?.ok) {
+        trajRes = trajOut.res;
+      } else if (!trajOut && !runState) {
+        // GetConversation 瞬态失败且本拍未并行拉取 Trajectory 时兜底补拉一次
+        lastApprovalProbeAt = Date.now();
         try {
-          const trajRes = await callClientLsRpc(
+          trajRes = await callClientLsRpc(
             endpoint,
             'exa.language_server_pb.LanguageServerService/GetCascadeTrajectory',
             { cascadeId: convId },
             6000,
-            fetchImpl
+            fetchImpl,
           );
-          latestTrajSteps = trajRes?.trajectory?.steps || null;
-          if (detectCascadeWaitingApproval(trajRes)) {
-            waitingApproval = true;
-            runState = 'RUN_STATE_RUNNING';
-            if (!unarchivedForApproval) {
-              unarchivedForApproval = true;
-              if (pendingArchivePromise) {
-                await pendingArchivePromise.catch(() => null);
-              }
-              log(`[client-ls] 会话 ${convId} (${convTitle}) 正在等待客户端 MCP 权限审批，已自动取消归档并浮现至左侧栏；点击 Allow 放行（或在设置 → Permissions → MCP 添加 agy-hakimipara_onebot/* Allow 规则）后会自动重新隐藏`);
-              await setClientConversationArchived(endpoint, convId, false, {
-                title: `[需授权] ${convTitle}`,
-                tags: ['qq-cat', 'needs-approval'],
-                fetchImpl,
-                log,
-              });
-            }
-          } else if (!runState) {
-            runState = mapCascadeRunStatus(trajRes?.status || trajRes?.trajectory?.status);
-          }
         } catch {}
       }
+
+      if (trajRes) {
+        latestTrajSteps = trajRes?.trajectory?.steps || null;
+        if (detectCascadeWaitingApproval(trajRes)) {
+          waitingApproval = true;
+          runState = 'RUN_STATE_RUNNING';
+          if (!unarchivedForApproval) {
+            unarchivedForApproval = true;
+            if (pendingArchivePromise) {
+              await pendingArchivePromise.catch(() => null);
+            }
+            log(`[client-ls] 会话 ${convId} (${convTitle}) 正在等待客户端 MCP 权限审批，已自动取消归档并浮现至左侧栏；点击 Allow 放行（或在设置 → Permissions → MCP 添加 agy-hakimipara_onebot/* Allow 规则）后会自动重新隐藏`);
+            await setClientConversationArchived(endpoint, convId, false, {
+              title: `[需授权] ${convTitle}`,
+              tags: ['qq-cat', 'needs-approval'],
+              fetchImpl,
+              log,
+            });
+          }
+        } else if (!runState) {
+          runState = mapCascadeRunStatus(trajRes?.status || trajRes?.trajectory?.status);
+        }
+      }
+      if (runState) lastKnownRunState = runState;
 
       if (latestTrajSteps) {
         streamInFlightThinkingFromTrajectory(latestTrajSteps);
@@ -1710,9 +2291,12 @@ export async function executeClientLsTurn({
         }
       } else if (runState === 'RUN_STATE_IDLE') {
         if (sawRunningOrNewStep) {
-          // 再读一次落盘末尾，确保最后一个 PLANNER_RESPONSE 完整写入
-          await sleep(80);
           consumeAvailableSteps(latestTrajSteps);
+          if (!sawPlannerSuccess) {
+            // 仅在状态已切 IDLE 但磁盘尚未追平最终 PLANNER_RESPONSE 时短等一次事件落盘
+            await transcriptWatcher.wait(Math.min(35, basePollMs));
+            consumeAvailableSteps(latestTrajSteps);
+          }
           if (invokedAsyncImageSubagent && !sentGeneratedImageInTurn && !asyncImageSubagentWoke) {
             const waitedMs = Date.now() - (asyncImageWaitStartedAt || Date.now());
             if (waitedMs < effAsyncImageGraceMs) {
@@ -1724,7 +2308,7 @@ export async function executeClientLsTurn({
                   Math.max(idleDeadline, (asyncImageWaitStartedAt || Date.now()) + effAsyncImageGraceMs),
                 );
               }
-              await sleep(pollIntervalMs);
+              await transcriptWatcher.wait(effectivePollMs);
               continue;
             }
           }
@@ -1737,7 +2321,8 @@ export async function executeClientLsTurn({
         }
       }
 
-      await sleep(pollIntervalMs);
+      const wakeKind = await transcriptWatcher.wait(effectivePollMs);
+      if (wakeKind === 'fs_event') fsWatchWakes += 1;
     }
 
     // 关键兜底：构造执行器早期失败（如 plan model not specified / unknown model key）只写入内存 Trajectory 而不落盘 transcript_full.jsonl！
@@ -1765,6 +2350,9 @@ export async function executeClientLsTurn({
         }
         rawTrajBaselineLen = allSteps.length;
       } catch {}
+    }
+    } finally {
+      transcriptWatcher.close();
     }
   };
 
@@ -1867,11 +2455,23 @@ export async function executeClientLsTurn({
     throw new Error(lastSystemError);
   }
 
+  const finishedAt = Date.now();
   return {
     conversationId: convId,
     model: actualModel,
     response: finalResponseText,
     lastStepPromptTokens,
+    timings: {
+      rpcDispatchMs: rpcDispatchedAt > 0 ? Math.max(0, rpcDispatchedAt - turnStartedAt) : 0,
+      firstDeltaMs: firstDeltaAt > 0
+        ? Math.max(0, firstDeltaAt - turnStartedAt)
+        : Math.max(0, finishedAt - turnStartedAt),
+      totalTurnMs: Math.max(0, finishedAt - turnStartedAt),
+      fsWatchWakes,
+      pollTicks,
+      wasCreatedFresh,
+      usedStandbyCascade,
+    },
     usage: (totalInputTokens || totalCacheReadTokens || totalOutputTokens)
       ? {
           input_tokens: totalInputTokens,
@@ -1945,20 +2545,25 @@ export async function setClientConversationArchived(
   };
   let lastErr = '';
 
-  try {
-    const updRes = await callClientLsRpc(
-      endpoint,
-      'product.v1.ConversationService/UpdateConversation',
-      { conversationId: cid, annotations },
-      6000,
-      fetchImpl,
-    );
-    if (updRes && typeof updRes === 'object' && Object.keys(updRes).length > 0) {
-      return { ok: true, method: 'ConversationService/UpdateConversation' };
+  if (!UNSUPPORTED_CONV_SERVICE_ADDRS.has(endpoint.address)) {
+    try {
+      const updRes = await callClientLsRpc(
+        endpoint,
+        'product.v1.ConversationService/UpdateConversation',
+        { conversationId: cid, annotations },
+        6000,
+        fetchImpl,
+      );
+      if (updRes && typeof updRes === 'object' && Object.keys(updRes).length > 0) {
+        return { ok: true, method: 'ConversationService/UpdateConversation' };
+      }
+      lastErr = 'UpdateConversation returned empty response';
+    } catch (err) {
+      if (isUnsupportedConvServiceError(err)) {
+        UNSUPPORTED_CONV_SERVICE_ADDRS.add(endpoint.address);
+      }
+      lastErr = String(err?.message || err || '').slice(0, 160);
     }
-    lastErr = 'UpdateConversation returned empty response';
-  } catch (err) {
-    lastErr = String(err?.message || err || '').slice(0, 160);
   }
 
   try {

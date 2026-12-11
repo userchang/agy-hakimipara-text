@@ -17,7 +17,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { CODE_ROOT } from './runtime-paths.js';
 import { applySystemProxyToEnv, proxyAwareFetch } from './system-proxy.js';
 
-export const DEFAULT_GITHUB_REPO = 'LeisureLake/agy-hakimipara';
+export const DEFAULT_GITHUB_REPO = 'userchang/agy-hakimipara-text';
 export const DEFAULT_BRANCH = 'main';
 export const INSTALL_META_FILE = '.install-meta.json';
 

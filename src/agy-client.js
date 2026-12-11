@@ -6,9 +6,11 @@ import { spawn as nodeSpawn, execFile as nodeExecFile } from 'node:child_process
 import { applySystemProxyToEnv } from './system-proxy.js';
 import {
   archiveClientConversationQuietly,
+  createStandbyClientLsCascade,
   discoverClientLanguageServer,
   executeClientLsTurn,
   formatClientModelDisplayName,
+  prewarmClientLsSessionEnv,
   probeClientLsAvailableModels,
   probeTranscriptLastPromptTokens,
 } from './client-ls-runner.js';
@@ -958,6 +960,8 @@ export function buildAgyCliEnv({
   dataDir = '',
   boundKey = '',
   boundToken = '',
+  mcpProfile = '',
+  mcpAllowedCategories = '',
   baseEnv = process.env,
   injectSystemProxy = true,
 } = {}) {
@@ -981,6 +985,12 @@ export function buildAgyCliEnv({
   }
   if (boundToken) {
     safeBase.QQ_BRIDGE_AGENT_TOKEN = String(boundToken);
+  }
+  if (mcpProfile) {
+    safeBase.QQ_MCP_PROFILE = String(mcpProfile);
+  }
+  if (mcpAllowedCategories) {
+    safeBase.QQ_MCP_ALLOWED_CATEGORIES = String(mcpAllowedCategories);
   }
   if (injectSystemProxy !== false) {
     applySystemProxyToEnv(safeBase, { includeNodeUseEnvProxy: true });
@@ -1019,6 +1029,7 @@ export class AgyApiClient {
     log = () => {},
     resolveKey = () => '',
     resolveSessionToken = () => '',
+    resolveMcpProfile = () => '',
     spawnImpl = nodeSpawn,
     execFileImpl = nodeExecFile,
     fetchImpl = fetch,
@@ -1051,6 +1062,7 @@ export class AgyApiClient {
     this.log = typeof log === 'function' ? log : () => {};
     this.resolveKey = typeof resolveKey === 'function' ? resolveKey : () => '';
     this.resolveSessionToken = typeof resolveSessionToken === 'function' ? resolveSessionToken : () => '';
+    this.resolveMcpProfile = typeof resolveMcpProfile === 'function' ? resolveMcpProfile : () => '';
     this._spawn = spawnImpl;
     this._execFile = execFileImpl;
     this._fetch = fetchImpl;
@@ -1065,7 +1077,11 @@ export class AgyApiClient {
     this.fatalAuthCooldownMs = Math.max(5000, Number(fatalAuthCooldownMs) || 180_000);
 
     this._warmPool = new Map(); // sessionId -> WarmProcEntry
+    this._standbyWarmPool = new Map(); // sessionId -> Standby WarmProcEntry (Turn-16 pre-warmed)
+    this._standbyClientLsCascades = new Map(); // sessionId -> { cascadeId, model, cascadeConfig, createdAt }
+    this._standbyClientLsInFlight = new Map(); // sessionId -> Promise
     this._globalRunningSlots = 0;
+    this._backgroundRunningSlots = 0;
     this._globalSlotWaiters = [];
     this._circuitUntil = 0;
     this._circuitReason = '';
@@ -1128,6 +1144,15 @@ export class AgyApiClient {
     if (!sessionId) return '';
     try {
       return String(this.resolveSessionToken(sessionId) || '').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  _resolveMcpProfile(sessionId) {
+    if (!sessionId) return '';
+    try {
+      return String(this.resolveMcpProfile(sessionId) || '').trim().toLowerCase();
     } catch {
       return '';
     }
@@ -1337,13 +1362,63 @@ export class AgyApiClient {
     const prevTurns = Number(s.convTurns) || 0;
     s.conversationId = null;
     s.conversationModel = null;
+    s._standbyBootstrapPending = false;
+    s._standbyCascadeConfig = null;
     s.convTurns = 0;
     s.lastPromptTokens = 0;
     s.rotationCount = (Number(s.rotationCount) || 0) + 1;
     s.lastRotationReason = String(reason || 'manual_compact');
     s.updatedAt = Date.now();
+    const sid = String(sessionId || '');
+    this._closeWarmProcess(sid);
+
+    let standbyPromoted = false;
+    const turnModel = String(s.model || this.defaultModel).trim();
+    const standby = this._standbyWarmPool.get(sid);
+    if (standby) {
+      const turnEffort = normalizeEffortValue(s.effort || this.defaultEffort, this.defaultEffort);
+      const { configSig } = this._buildWarmConfigSig(sid, { turnModel, turnEffort });
+      if (
+        !standby.closed
+        && !standby.busy
+        && standby.child
+        && standby.child.exitCode === null
+        && standby.child.signalCode === null
+        && standby.configSig === configSig
+        && !standby.conversationId
+      ) {
+        this._standbyWarmPool.delete(sid);
+        while (this._warmPool.size >= this.maxWarmProcesses) {
+          const oldestFree = [...this._warmPool.entries()].find(([, v]) => !v.busy);
+          if (!oldestFree) break;
+          this._closeWarmProcess(oldestFree[0]);
+        }
+        this._warmPool.set(sid, standby);
+        this._touchWarmIdleTimer(sid, standby);
+        standbyPromoted = true;
+      } else {
+        this._closeStandbyWarmProcess(sid);
+      }
+    }
+
+    const lsStandby = this._standbyClientLsCascades.get(sid);
+    if (lsStandby) {
+      this._standbyClientLsCascades.delete(sid);
+      const freshEnough = (Date.now() - (Number(lsStandby.createdAt) || 0)) < 25 * 60_000;
+      if (!standbyPromoted && lsStandby.cascadeId && freshEnough && (!lsStandby.requestedModel || lsStandby.requestedModel === turnModel)) {
+        s.conversationId = lsStandby.cascadeId;
+        s.conversationModel = turnModel;
+        s._standbyBootstrapPending = true;
+        s._standbyCascadeConfig = lsStandby.cascadeConfig || null;
+        standbyPromoted = true;
+      } else if (lsStandby.cascadeId && !this._hasCustomSpawn) {
+        void archiveClientConversationQuietly(lsStandby.cascadeId, {
+          fetchImpl: this._fetch,
+          homeDir: this._homeDir,
+        });
+      }
+    }
     this._saveState();
-    this._closeWarmProcess(sessionId);
 
     if (oldConvId && !this._hasCustomSpawn) {
       void archiveClientConversationQuietly(oldConvId, {
@@ -1359,6 +1434,7 @@ export class AgyApiClient {
       prevTurns,
       rotationCount: s.rotationCount,
       reason: s.lastRotationReason,
+      standbyPromoted,
     };
   }
 
@@ -1413,6 +1489,7 @@ export class AgyApiClient {
         active.cancelSlotWait();
       }
       this._closeWarmProcess(sessionId, { forceKill: true });
+      this._closeStandbyWarmProcess(sessionId, { forceKill: true });
       this._killProcess(active.child);
       if (typeof active.cancelClientLs === 'function') {
         void active.cancelClientLs().catch(() => {});
@@ -1429,6 +1506,7 @@ export class AgyApiClient {
       }
     } else {
       this._closeWarmProcess(sessionId);
+      this._closeStandbyWarmProcess(sessionId);
     }
     session.updatedAt = Date.now();
     return { removed, stopped };
@@ -1584,6 +1662,9 @@ export class AgyApiClient {
       const entry = this._warmPool.get(sid);
       if (entry && !entry.busy) this._closeWarmProcess(sid);
     }
+    for (const sid of [...this._standbyWarmPool.keys()]) {
+      this._closeStandbyWarmProcess(sid);
+    }
     let rotatedCount = 0;
     for (const session of this._sessions.values()) {
       const prevBoundModel = session.conversationModel || session.model || '';
@@ -1650,6 +1731,9 @@ export class AgyApiClient {
       if (!entry?.busy) {
         this._closeWarmProcess(sid);
       }
+    }
+    for (const sid of [...this._standbyWarmPool.keys()]) {
+      this._closeStandbyWarmProcess(sid);
     }
     return this.botAgyHome;
   }
@@ -1725,6 +1809,7 @@ export class AgyApiClient {
       defaultEffort: this.defaultEffort,
       modelsSource: this._modelsSource,
       activeTurns,
+      backgroundRunningSlots: this._backgroundRunningSlots,
       warmPoolSize: this._warmPool.size,
       maxConcurrentTurns: this.maxConcurrentTurns,
       circuitBreaker: this.getCircuitStatus(),
@@ -1766,14 +1851,64 @@ export class AgyApiClient {
     return true;
   }
 
-  _acquireGlobalSlot(onCancelHook) {
-    if (this.maxConcurrentTurns === 0 || this._globalRunningSlots < this.maxConcurrentTurns) {
+  _maxBackgroundSlots() {
+    if (this.maxConcurrentTurns <= 0) return 0;
+    if (this.maxConcurrentTurns === 1) return 1;
+    return Math.max(1, this.maxConcurrentTurns - 1);
+  }
+
+  _effectiveTotalSlotCap(isBackground = false) {
+    if (this.maxConcurrentTurns <= 0) return 0;
+    const isLiveClientLs = !this._hasCustomSpawn
+      && (this.backendMode === 'client-ls' || (this.backendMode === 'auto' && Boolean(this._clientLsStatus?.connected)));
+    if (!isBackground && isLiveClientLs && this.maxConcurrentTurns >= 2) {
+      return Math.min(16, this.maxConcurrentTurns + 1);
+    }
+    return this.maxConcurrentTurns;
+  }
+
+  _canGrantSlot(isBackground = false) {
+    if (this.maxConcurrentTurns <= 0) return true;
+    const totalCap = this._effectiveTotalSlotCap(isBackground);
+    if (this._globalRunningSlots >= totalCap) return false;
+    if (isBackground && this.maxConcurrentTurns >= 2 && this._backgroundRunningSlots >= this._maxBackgroundSlots()) {
+      return false;
+    }
+    return true;
+  }
+
+  _pickNextEligibleWaiter() {
+    // 清理已失效条目，并严格优先放行前台实时互动（!isBackground），再考虑后台静默任务
+    for (let i = this._globalSlotWaiters.length - 1; i >= 0; i -= 1) {
+      if (!this._globalSlotWaiters[i] || this._globalSlotWaiters[i].settled) {
+        this._globalSlotWaiters.splice(i, 1);
+      }
+    }
+    for (let pass = 0; pass < 2; pass += 1) {
+      const wantBg = pass === 1;
+      for (let i = 0; i < this._globalSlotWaiters.length; i += 1) {
+        const w = this._globalSlotWaiters[i];
+        if (Boolean(w.isBackground) !== wantBg) continue;
+        if (this._canGrantSlot(Boolean(w.isBackground))) {
+          this._globalSlotWaiters.splice(i, 1);
+          return w;
+        }
+      }
+    }
+    return null;
+  }
+
+  _acquireGlobalSlot(onCancelHook, { isBackground = false } = {}) {
+    const bg = Boolean(isBackground);
+    if (this._canGrantSlot(bg)) {
       this._globalRunningSlots += 1;
+      if (bg) this._backgroundRunningSlots += 1;
       return Promise.resolve(true);
     }
     return new Promise((resolve) => {
       const waiter = {
         settled: false,
+        isBackground: bg,
         grant: () => {
           if (waiter.settled) return;
           waiter.settled = true;
@@ -1792,45 +1927,37 @@ export class AgyApiClient {
     });
   }
 
-  _releaseGlobalSlot() {
-    if (this.maxConcurrentTurns > 0 && this._globalRunningSlots > this.maxConcurrentTurns) {
-      this._globalRunningSlots = Math.max(0, this._globalRunningSlots - 1);
-      return;
-    }
-    while (this._globalSlotWaiters.length > 0) {
-      const next = this._globalSlotWaiters.shift();
-      if (next && !next.settled) {
-        next.grant();
-        return;
-      }
-    }
+  _releaseGlobalSlot({ isBackground = false } = {}) {
+    const bg = Boolean(isBackground);
     this._globalRunningSlots = Math.max(0, this._globalRunningSlots - 1);
+    if (bg) {
+      this._backgroundRunningSlots = Math.max(0, this._backgroundRunningSlots - 1);
+    }
+    this._drainEligibleSlotWaiters();
+  }
+
+  _drainEligibleSlotWaiters() {
+    while (this._globalSlotWaiters.length > 0) {
+      const next = this._pickNextEligibleWaiter();
+      if (!next) break;
+      this._globalRunningSlots += 1;
+      if (next.isBackground) this._backgroundRunningSlots += 1;
+      next.grant();
+    }
   }
 
   /**
-   * 运行时热更新全局并发上限（0=无限制，1~16=限量），放宽时立即唤醒排队中的会话。
+   * 运行时热更新全局并发上限（0=无限制，1~16=限量），放宽时立即按优先级唤醒排队中的会话。
    */
   setMaxConcurrentTurns(nextVal) {
     const clamped = normalizeMaxConcurrentTurns(nextVal, 2);
     this.maxConcurrentTurns = clamped;
-    while (
-      (this.maxConcurrentTurns === 0 || this._globalRunningSlots < this.maxConcurrentTurns)
-      && this._globalSlotWaiters.length > 0
-    ) {
-      const next = this._globalSlotWaiters.shift();
-      if (next && !next.settled) {
-        this._globalRunningSlots += 1;
-        next.grant();
-      }
-    }
+    this._drainEligibleSlotWaiters();
     return this.maxConcurrentTurns;
   }
 
-  _closeWarmProcess(sessionId, { forceKill = false } = {}) {
-    const sid = String(sessionId || '');
-    const entry = this._warmPool.get(sid);
+  _disposeWarmEntry(entry, { forceKill = false } = {}) {
     if (!entry) return;
-    this._warmPool.delete(sid);
     entry.closed = true;
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer);
@@ -1851,16 +1978,45 @@ export class AgyApiClient {
     grace.unref?.();
   }
 
+  _closeWarmProcess(sessionId, { forceKill = false } = {}) {
+    const sid = String(sessionId || '');
+    const entry = this._warmPool.get(sid);
+    if (!entry) return;
+    this._warmPool.delete(sid);
+    this._disposeWarmEntry(entry, { forceKill });
+  }
+
+  _closeStandbyWarmProcess(sessionId, { forceKill = false } = {}) {
+    const sid = String(sessionId || '');
+    const lsStandby = this._standbyClientLsCascades.get(sid);
+    if (lsStandby) {
+      this._standbyClientLsCascades.delete(sid);
+      if (lsStandby.cascadeId && !this._hasCustomSpawn) {
+        void archiveClientConversationQuietly(lsStandby.cascadeId, {
+          fetchImpl: this._fetch,
+          homeDir: this._homeDir,
+        });
+      }
+    }
+    const entry = this._standbyWarmPool.get(sid);
+    if (!entry) return;
+    this._standbyWarmPool.delete(sid);
+    this._disposeWarmEntry(entry, { forceKill });
+  }
+
   closeAllWarmProcesses() {
     for (const sid of [...this._warmPool.keys()]) {
       this._closeWarmProcess(sid, { forceKill: true });
+    }
+    for (const sid of [...this._standbyWarmPool.keys(), ...this._standbyClientLsCascades.keys()]) {
+      this._closeStandbyWarmProcess(sid, { forceKill: true });
     }
   }
 
   _touchWarmIdleTimer(sessionId, entry) {
     if (entry.idleTimer) clearTimeout(entry.idleTimer);
     entry.idleTimer = setTimeout(() => {
-      if (!entry.busy) {
+      if (!entry.busy && this._warmPool.get(sessionId) === entry) {
         this.log(`[warm-pool] 💤 会话 ${this._resolveSessionKey(sessionId) || sessionId} 常驻 CLI 空闲满 ${Math.round(this.warmIdleTtlMs / 60000)}m，自动回收进程释放内存`);
         this._closeWarmProcess(sessionId);
       }
@@ -1868,39 +2024,28 @@ export class AgyApiClient {
     entry.idleTimer.unref?.();
   }
 
-  _getOrSpawnWarmProcess(sessionId, { turnModel, turnEffort, usedConversationId }) {
+  _touchStandbyIdleTimer(sessionId, entry) {
+    if (entry.idleTimer) clearTimeout(entry.idleTimer);
+    const standbyTtl = Math.min(this.warmIdleTtlMs, 30 * 60_000);
+    entry.idleTimer = setTimeout(() => {
+      if (!entry.busy && this._standbyWarmPool.get(sessionId) === entry) {
+        this._closeStandbyWarmProcess(sessionId);
+      }
+    }, standbyTtl);
+    entry.idleTimer.unref?.();
+  }
+
+  _buildWarmConfigSig(sessionId, { turnModel, turnEffort }) {
     const boundKey = this._resolveSessionKey(sessionId);
     const boundToken = this._resolveSessionToken(sessionId);
+    const mcpProfile = this._resolveMcpProfile(sessionId);
     const tokSig = boundToken ? createHash('sha256').update(boundToken).digest('hex').slice(0, 12) : '';
     const homeSig = this.botAgyHome ? createHash('sha256').update(path.resolve(this.botAgyHome)).digest('hex').slice(0, 10) : 'shared';
-    const configSig = `${turnModel}|${turnEffort || ''}|${boundKey || ''}|${tokSig}|${homeSig}`;
-    const existing = this._warmPool.get(sessionId);
-    if (
-      existing
-      && !existing.closed
-      && !existing.busy
-      && existing.child
-      && existing.child.exitCode === null
-      && existing.child.signalCode === null
-      && existing.configSig === configSig
-      && (existing.conversationId || '') === (usedConversationId || '')
-    ) {
-      // Refresh LRU order
-      this._warmPool.delete(sessionId);
-      this._warmPool.set(sessionId, existing);
-      return existing;
-    }
-    if (existing) {
-      this._closeWarmProcess(sessionId);
-    }
+    const configSig = `${turnModel}|${turnEffort || ''}|${boundKey || ''}|${tokSig}|${homeSig}|${mcpProfile || ''}`;
+    return { boundKey, boundToken, mcpProfile, configSig };
+  }
 
-    // Evict oldest idle warm process if pool is full
-    while (this._warmPool.size >= this.maxWarmProcesses) {
-      const oldestFree = [...this._warmPool.entries()].find(([, v]) => !v.busy);
-      if (!oldestFree) break;
-      this._closeWarmProcess(oldestFree[0]);
-    }
-
+  _spawnWarmEntry(sessionId, { turnModel, turnEffort, usedConversationId, boundKey, boundToken, mcpProfile, configSig }) {
     const cliArgs = [
       '--input-format', 'stream-json',
       '--output-format', 'stream-json',
@@ -1918,7 +2063,7 @@ export class AgyApiClient {
       cwd: this.workspaceDir,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-      env: buildAgyCliEnv({ botAgyHome: this.botAgyHome, dataDir: this.dataDir, boundKey, boundToken }),
+      env: buildAgyCliEnv({ botAgyHome: this.botAgyHome, dataDir: this.dataDir, boundKey, boundToken, mcpProfile }),
     });
 
     const entry = {
@@ -1969,6 +2114,9 @@ export class AgyApiClient {
       if (this._warmPool.get(sessionId) === entry) {
         this._warmPool.delete(sessionId);
       }
+      if (this._standbyWarmPool.get(sessionId) === entry) {
+        this._standbyWarmPool.delete(sessionId);
+      }
       if (typeof entry.closeListener === 'function') entry.closeListener(-1, err);
     });
     child.on('close', (code) => {
@@ -1980,9 +2128,198 @@ export class AgyApiClient {
       if (this._warmPool.get(sessionId) === entry) {
         this._warmPool.delete(sessionId);
       }
+      if (this._standbyWarmPool.get(sessionId) === entry) {
+        this._standbyWarmPool.delete(sessionId);
+      }
       if (typeof entry.closeListener === 'function') entry.closeListener(typeof code === 'number' ? code : -1, null);
     });
 
+    return entry;
+  }
+
+  /**
+   * 在第 16 轮预洗记忆阶段提前孵化干净的备用热会话（usedConversationId=''），
+   * 使第 20 轮 rotateSessionConversation 可直接原子晋升接管，消除第 21 轮冷启动毛刺。
+   */
+  prepareStandbySession(sessionId, { reason = 'prewash' } = {}) {
+    const sid = String(sessionId || '');
+    if (!sid) return { prepared: false, reason: 'missing_session_id' };
+    const s = this._sessions.get(sid);
+    if (!s) return { prepared: false, reason: 'session_not_found' };
+    if (!s.conversationId && !s.convTurns) {
+      return { prepared: false, reason: 'already_fresh' };
+    }
+    if (this.warmPoolEnabled && this.backendMode !== 'client-ls') {
+      const turnModel = String(s.model || this.defaultModel).trim();
+      const turnEffort = normalizeEffortValue(s.effort || this.defaultEffort, this.defaultEffort);
+      const { boundKey, boundToken, mcpProfile, configSig } = this._buildWarmConfigSig(sid, { turnModel, turnEffort });
+      const existing = this._standbyWarmPool.get(sid);
+      if (
+        existing
+        && !existing.closed
+        && !existing.busy
+        && existing.child
+        && existing.child.exitCode === null
+        && existing.child.signalCode === null
+        && existing.configSig === configSig
+        && !existing.conversationId
+      ) {
+        this._touchStandbyIdleTimer(sid, existing);
+        return { prepared: true, reused: true, mode: 'warm-cli', reason };
+      }
+      if (existing) {
+        this._closeStandbyWarmProcess(sid);
+      }
+      const maxStandby = Math.max(2, Math.ceil(this.maxWarmProcesses / 2));
+      while (this._standbyWarmPool.size >= maxStandby) {
+        const oldestSid = this._standbyWarmPool.keys().next().value;
+        if (!oldestSid) break;
+        this._closeStandbyWarmProcess(oldestSid);
+      }
+      const entry = this._spawnWarmEntry(sid, {
+        turnModel,
+        turnEffort,
+        usedConversationId: '',
+        boundKey,
+        boundToken,
+        mcpProfile,
+        configSig,
+      });
+      this._standbyWarmPool.set(sid, entry);
+      this._touchStandbyIdleTimer(sid, entry);
+      this.log(`[warm-pool] 🔥 会话 ${boundKey || sid} 已预热备用新会话进程 (${reason})`);
+      return { prepared: true, reused: false, mode: 'warm-cli', reason };
+    }
+    if (!this._hasCustomSpawn && this.backendMode !== 'agy-cli') {
+      const turnModel = String(s.model || this.defaultModel).trim();
+      const existingLs = this._standbyClientLsCascades.get(sid);
+      if (
+        existingLs
+        && existingLs.cascadeId
+        && existingLs.requestedModel === turnModel
+        && (Date.now() - (Number(existingLs.createdAt) || 0)) < 25 * 60_000
+      ) {
+        return {
+          prepared: true,
+          reused: true,
+          mode: 'client-ls-standby',
+          cascadeId: existingLs.cascadeId,
+          reason,
+        };
+      }
+      let inFlight = this._standbyClientLsInFlight.get(sid);
+      if (!inFlight) {
+        const stateDir = this.stateFile ? path.dirname(this.stateFile) : '';
+        const sessionKey = this._resolveSessionKey(sid);
+        inFlight = (async () => {
+          try {
+            await prewarmClientLsSessionEnv({ fetchImpl: this._fetch, homeDir: this._homeDir, log: this.log });
+            const created = await createStandbyClientLsCascade({
+              stateDir,
+              sessionKey,
+              model: turnModel,
+              fetchImpl: this._fetch,
+              homeDir: this._homeDir,
+              log: this.log,
+            });
+            if (created?.ok && created.cascadeId && this._sessions.has(sid)) {
+              const maxLsStandby = Math.max(4, this.maxWarmProcesses * 2);
+              while (this._standbyClientLsCascades.size >= maxLsStandby) {
+                const oldestSid = this._standbyClientLsCascades.keys().next().value;
+                if (!oldestSid) break;
+                this._closeStandbyWarmProcess(oldestSid);
+              }
+              this._standbyClientLsCascades.set(sid, created);
+              this.log(`[client-ls] 🔥 会话 ${sessionKey || sid} 已预建备用空会话 cascadeId=${created.cascadeId} (${reason})`);
+            }
+            return created;
+          } catch {
+            return { ok: false, cascadeId: '' };
+          } finally {
+            if (this._standbyClientLsInFlight.get(sid) === inFlight) {
+              this._standbyClientLsInFlight.delete(sid);
+            }
+          }
+        })();
+        this._standbyClientLsInFlight.set(sid, inFlight);
+      }
+      return {
+        prepared: true,
+        reused: false,
+        mode: 'client-ls-standby',
+        standbyPromise: inFlight,
+        reason,
+      };
+    }
+    return { prepared: false, reason: 'warm_pool_disabled' };
+  }
+
+  _getOrSpawnWarmProcess(sessionId, { turnModel, turnEffort, usedConversationId }) {
+    const { boundKey, boundToken, mcpProfile, configSig } = this._buildWarmConfigSig(sessionId, { turnModel, turnEffort });
+    const existing = this._warmPool.get(sessionId);
+    if (
+      existing
+      && !existing.closed
+      && !existing.busy
+      && existing.child
+      && existing.child.exitCode === null
+      && existing.child.signalCode === null
+      && existing.configSig === configSig
+      && (existing.conversationId || '') === (usedConversationId || '')
+    ) {
+      // Refresh LRU order
+      this._warmPool.delete(sessionId);
+      this._warmPool.set(sessionId, existing);
+      return existing;
+    }
+    if (existing) {
+      this._closeWarmProcess(sessionId);
+    }
+
+    // 若请求的是新会话（!usedConversationId）且已有匹配 standby 进程，直接晋升复用
+    if (!usedConversationId) {
+      const standby = this._standbyWarmPool.get(sessionId);
+      if (
+        standby
+        && !standby.closed
+        && !standby.busy
+        && standby.child
+        && standby.child.exitCode === null
+        && standby.child.signalCode === null
+        && standby.configSig === configSig
+        && !standby.conversationId
+      ) {
+        this._standbyWarmPool.delete(sessionId);
+        while (this._warmPool.size >= this.maxWarmProcesses) {
+          const oldestFree = [...this._warmPool.entries()].find(([, v]) => !v.busy);
+          if (!oldestFree) break;
+          this._closeWarmProcess(oldestFree[0]);
+        }
+        this._warmPool.set(sessionId, standby);
+        this._touchWarmIdleTimer(sessionId, standby);
+        return standby;
+      }
+      if (standby) {
+        this._closeStandbyWarmProcess(sessionId);
+      }
+    }
+
+    // Evict oldest idle warm process if pool is full
+    while (this._warmPool.size >= this.maxWarmProcesses) {
+      const oldestFree = [...this._warmPool.entries()].find(([, v]) => !v.busy);
+      if (!oldestFree) break;
+      this._closeWarmProcess(oldestFree[0]);
+    }
+
+    const entry = this._spawnWarmEntry(sessionId, {
+      turnModel,
+      turnEffort,
+      usedConversationId,
+      boundKey,
+      boundToken,
+      mcpProfile,
+      configSig,
+    });
     this._warmPool.set(sessionId, entry);
     this._touchWarmIdleTimer(sessionId, entry);
     return entry;
@@ -2256,11 +2593,14 @@ export class AgyApiClient {
       const requestId = typeof payload?.requestId === 'string' && payload.requestId
         ? payload.requestId
         : randomUUID();
+      const isBg = payload?.priority === 'background' || Boolean(payload?.silent);
       const session = this._ensureSessionRecord(sessionId);
       session.queue.push({
         requestId,
         promptText,
         promptPreview,
+        silent: Boolean(payload?.silent),
+        priority: isBg ? 'background' : 'interactive',
         enqueuedAt: Date.now(),
       });
       session.updatedAt = Date.now();
@@ -2433,10 +2773,11 @@ export class AgyApiClient {
 
     // 2. 跨群全局并发信号量控制（仅首次进入时申请槽位，递归重试沿用当前已持有的槽位防死锁）
     if (!isRetryWithoutConversation) {
+      const isBackground = job?.priority === 'background' || Boolean(job?.silent);
       let cancelWaitFn = null;
       const waitTurnStub = { aborted: false, finished: false, cancelSlotWait: ( () => { if (cancelWaitFn) cancelWaitFn(); } ) };
       session.activeTurn = waitTurnStub;
-      const granted = await this._acquireGlobalSlot((cancelFn) => { cancelWaitFn = cancelFn; });
+      const granted = await this._acquireGlobalSlot((cancelFn) => { cancelWaitFn = cancelFn; }, { isBackground });
       if (!granted) {
         waitTurnStub.finished = true;
         return;
@@ -2448,7 +2789,7 @@ export class AgyApiClient {
         }
         return await this._runTurnWithSlot(session, job, false);
       } finally {
-        this._releaseGlobalSlot();
+        this._releaseGlobalSlot({ isBackground });
       }
     }
     return this._runTurnWithSlot(session, job, true);
@@ -2709,7 +3050,14 @@ export class AgyApiClient {
         if (typeof su.text_delta === 'string' && su.text_delta.length > 0) {
           resetCliThinkingGuard();
           const prev = stepTextByIndex.get(stepIndex) || '';
-          stepTextByIndex.set(stepIndex, prev + su.text_delta);
+          const nextFull = prev + su.text_delta;
+          stepTextByIndex.set(stepIndex, nextFull);
+          this._emitSessionEvent(sessionId, 'assistant/text_delta', {
+            turn: turnNumber,
+            step: stepIndex,
+            delta: su.text_delta,
+            fullText: nextFull,
+          });
           this._emitLive({
             type: 'text_delta',
             sessionId,
@@ -2940,11 +3288,12 @@ export class AgyApiClient {
         try {
           const boundKey = this._resolveSessionKey(sessionId);
           const boundToken = this._resolveSessionToken(sessionId);
+          const mcpProfile = this._resolveMcpProfile(sessionId);
           child = this._spawn(this.binaryPath, cliArgs, {
             cwd: this.workspaceDir,
             stdio: ['pipe', 'pipe', 'pipe'],
             windowsHide: true,
-            env: buildAgyCliEnv({ botAgyHome: this.botAgyHome, dataDir: this.dataDir, boundKey, boundToken }),
+            env: buildAgyCliEnv({ botAgyHome: this.botAgyHome, dataDir: this.dataDir, boundKey, boundToken, mcpProfile }),
           });
         } catch (error) {
           spawnError = error;
@@ -3242,6 +3591,7 @@ export class AgyApiClient {
 
     const emittedToolCalls = new Map();
     const emittedToolResults = new Set();
+    const streamedTextSteps = new Set();
     let emittedAnyAssistantText = false;
     let emittedAnyUsage = false;
 
@@ -3264,6 +3614,12 @@ export class AgyApiClient {
       }
     };
 
+    const standbyBootstrap = Boolean(session._standbyBootstrapPending && session.conversationId);
+    const standbyCascadeConfig = standbyBootstrap ? (session._standbyCascadeConfig || null) : null;
+    if (standbyBootstrap) {
+      session._standbyBootstrapPending = false;
+      session._standbyCascadeConfig = null;
+    }
     try {
       const stateDir = this.stateFile ? path.dirname(this.stateFile) : '';
       const result = await executeClientLsTurn({
@@ -3276,6 +3632,8 @@ export class AgyApiClient {
         timeoutMs: this.turnTimeoutMs,
         maxThinkingMs: this.maxThinkingMs,
         maxThinkingChars: this.maxThinkingChars,
+        standbyBootstrap,
+        standbyCascadeConfig,
         turnState,
         fetchImpl: this._fetch,
         homeDir: this._homeDir,
@@ -3298,6 +3656,23 @@ export class AgyApiClient {
             turnId,
             model: turnModel,
             delta: thinkingText,
+          });
+        },
+        onTextDelta: (delta, stepIndex, fullText) => {
+          if (typeof delta !== 'string' || !delta) return;
+          streamedTextSteps.add(stepIndex);
+          this._emitSessionEvent(sessionId, 'assistant/text_delta', {
+            turn: turnNumber,
+            step: stepIndex,
+            delta,
+            fullText: typeof fullText === 'string' ? fullText : delta,
+          });
+          this._emitLive({
+            type: 'text_delta',
+            sessionId,
+            turnId,
+            model: turnModel,
+            delta,
           });
         },
         onToolCall: (stepIndex, rawToolName, toolInfo) => {
@@ -3359,13 +3734,15 @@ export class AgyApiClient {
         onAssistantStep: ({ stepIndex, text, model: stepModel, usage }) => {
           if (text) {
             emittedAnyAssistantText = true;
-            this._emitLive({
-              type: 'text_delta',
-              sessionId,
-              turnId,
-              model: stepModel || turnModel,
-              delta: text,
-            });
+            if (!streamedTextSteps.has(stepIndex)) {
+              this._emitLive({
+                type: 'text_delta',
+                sessionId,
+                turnId,
+                model: stepModel || turnModel,
+                delta: text,
+              });
+            }
           }
           const normUsage = normalizeAgyUsage(usage, stepModel || turnModel);
           if (normUsage) emittedAnyUsage = true;
@@ -3438,11 +3815,15 @@ export class AgyApiClient {
         conversationId: session.conversationId,
         status: 'SUCCESS',
         durationSeconds,
+        backend: 'client-ls',
+        timings: result?.timings || undefined,
         response: result?.response || '',
         usage: normFinalUsage || undefined,
       });
       this._emitSessionEvent(sessionId, 'turn/end', {
         turn: turnNumber,
+        backend: 'client-ls',
+        timings: result?.timings || null,
         reason: { kind: 'completed' },
       });
     } catch (error) {

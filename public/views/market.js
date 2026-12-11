@@ -264,8 +264,9 @@ function renderMarketBody() {
         </div>`;
 
     const placeholderCnt = modItems.filter((x) => x.placeholder).length;
+    const placeholderHint = placeholderCnt > 0 ? `含 ${placeholderCnt} 个占位插件 · ` : '';
     body.innerHTML = `<div class="market-hint-box">
-        <div><b>${esc(modMeta.label)}</b> · 共 ${modItems.length} 个插件（含 ${placeholderCnt} 个占位插件 · 已装 ${modItems.filter((x) => x.installed).length}）</div>
+        <div><b>${esc(modMeta.label)}</b> · 共 ${modItems.length} 个插件（${placeholderHint}已装 ${modItems.filter((x) => x.installed).length}）</div>
         <div class="meta">${esc(modHint)}</div>
       </div>
       <div class="market-card-list">${cards}</div>`;

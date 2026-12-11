@@ -37,6 +37,9 @@ const ROOT = resolveDataDir();
 // 环境变量而把整个 MCP 变成不可用 —— 那样会让部署升级变成一次硬故障。
 const RAW_SELF_KEY_ENV = String(process.env.QQ_BRIDGE_SELF_KEY ?? '').trim();
 const BOUND_AGENT_TOKEN_ENV = String(process.env.QQ_BRIDGE_AGENT_TOKEN ?? '').trim();
+const RAW_MCP_PROFILE_ENV = String(process.env.QQ_MCP_PROFILE ?? '').trim().toLowerCase();
+const RAW_MCP_CATEGORIES_ENV = String(process.env.QQ_MCP_ALLOWED_CATEGORIES ?? '').trim();
+const RAW_MCP_HOST_ENV = String(process.env.QQ_MCP_HOST ?? '').trim().toLowerCase();
 const SELF_KEY = canonicalKey(RAW_SELF_KEY_ENV) || '';
 /** 所有「非当前会话」的拒绝共用同一句文案：不可区分，避免群号枚举 oracle。 */
 const SELF_KEY_DENIAL = '该会话不可用';
@@ -451,7 +454,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '3.1.6' });
+const server = new McpServer({ name: 'onebot-safe', version: '3.2.0' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -669,6 +672,295 @@ function enforcePrivateBiliDouyinSelfScope(name, canonicalArgs) {
   return null;
 }
 
+const GROUP_FORBIDDEN_TOOLS = new Set([
+  'qq_send_private_message',
+  'qq_list_groups',
+  'qq_get_group_history',
+]);
+
+const GROUP_READONLY_WRITE_TEXT_TOOLS = new Set([
+  'qq_send_message',
+  'qq_send_burst',
+  'qq_send_group_message',
+  'qq_reply',
+]);
+
+const GROUP_ACTION_TOOL_CATEGORY = new Map([
+  ['qq_speak', 'voice'],
+  ['qq_send_voice', 'voice'],
+  ['qq_list_voices', 'voice'],
+  ['qq_send_self_image', 'imageGen'],
+  ['qq_send_generated_image', 'imageGen'],
+  ['qq_send_web_image', 'imageGen'],
+  ['qq_codex_generate_image', 'imageGen'],
+  ['qq_share_music', 'music'],
+  ['music_listen', 'music'],
+  ['music_search', 'music'],
+  ['ncm_analyze_track', 'music'],
+  ['qq_reminder_add', 'reminder'],
+  ['qq_reminder_remove', 'reminder'],
+  ['qq_send_poke', 'poke'],
+  ['qq_collect_sticker', 'stickerOp'],
+  ['qq_sticker_note', 'stickerOp'],
+  ['qq_set_sticker_remark', 'stickerOp'],
+  ['qq_react_emoji', 'reactionOrRecall'],
+  ['qq_recall_message', 'reactionOrRecall'],
+  ['qq_schedule_adjust', 'scheduleAdjust'],
+]);
+
+const CLIENT_LS_SLIM_REDUNDANT_TOOLS = new Set([
+  // 已被统一 qq_send_message 100% 覆盖的旧版/重复发送工具
+  'qq_send_group_message',
+  'qq_send_private_message',
+  'qq_reply',
+  'qq_send_burst',
+  // 旧版无令牌/低频诊断工具
+  'qq_list_groups',
+  'qq_get_group_history',
+  'qq_status',
+  'qq_social_state',
+  'qq_report_feedback',
+  'qq_get_my_recent_messages',
+  'qq_get_active_members',
+  // 旧版预录音频库工具（已被 qq_speak TTS 语音取代）
+  'qq_send_voice',
+  'qq_list_voices',
+  // 旧版 JSON 轻量记忆增删工具（已被 SQLite L0/L1/L2 自动记忆 + <lookup/> + 跨端共享记忆取代）
+  'qq_memory_append',
+  'qq_memory_query',
+  'qq_memory_remove',
+  'qq_memory_clear',
+  // 低频管理/候选提交类重复工具
+  'qq_set_sticker_remark',
+  'qq_sticker_note',
+  'qq_slang_submit',
+  'qq_get_self_image',
+]);
+
+const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
+  qq_get_prompt: '按分块(role/config/memory/all)读取当前会话角色卡或配置（只读）。',
+  qq_send_message: '发送一条或多条文字消息，可选顺带配表情包(stickerId)、引用(replyToMessageId)、点名(atUserId)、加减好感(affectionDelta)及标已读(throughSeq)一步收尾。',
+  qq_mark_read: '将当前会话未读消息标记为已读（建议传 throughSeq=readThroughSeq）。',
+  qq_set_wake_config: '调整当前会话潜水/活跃唤醒条件（triggers），传 throughSeq 可顺带标已读。',
+  qq_get_unread_messages: '分页读取当前会话未读消息（不自动标已读）。',
+  qq_get_recent_messages: '读取当前会话最近消息上下文（支持 offset 向前翻看）。',
+  qq_search_history: '在当前会话历史聊天记录中按关键词、发言人或时间检索。',
+  qq_get_history_context: '按历史 eventId 还原前后对话上下文，或按 beforeId 向前翻页。',
+  qq_get_message_detail: '按 messageId 或 seq 查看单条消息的发送者、引用与正文摘要。',
+  qq_get_group_members: '查询当前群成员列表（userId、昵称、群名片）。',
+  qq_get_message_images: '查看消息中的图片或表情（动图自动拼网格返回图像块）。',
+  qq_get_message_video: '提取消息短视频（默认返回受控 mp4 filePath 供 read_file 原生观看，或 mode="grid" 看九宫格）。',
+  qq_get_message_audio: '提取消息语音转写及受控音频 filePath（供 read_file 原生收听）。',
+  qq_get_forward_msg: '读取合并转发聊天记录及其中包含的图片。',
+  qq_list_stickers: '搜索或按分组查看可用表情包列表（返回 id 与备注）。',
+  qq_get_sticker_image: '查看指定收藏表情的原图画面。',
+  qq_send_sticker: '单独发送一张表情包（stickerId 来自可用表情列表）。',
+  qq_collect_sticker: '将群友消息图片(messageId)或网图(imageUrl)收藏入表情库。',
+  qq_speak: '将自然口语短句合成为 QQ 语音条发出（支持 instructions 语气与 throughSeq 一步收尾）。',
+  qq_send_self_image: '发送猫猫自己的形象照（仅在对方明确要看自拍/长相时调用）。',
+  qq_send_generated_image: '将刚刚生成的本地图片绝对路径发到当前会话。',
+  qq_send_web_image: '将公网 http(s) 图片链接发到当前会话（支持 fallbackUrl 与 caption）。',
+  qq_codex_generate_image: '调用本机 Codex image_gen 生图或参考群消息改图并一步发到当前会话。',
+  qq_send_poke: '发送 QQ 拍一拍（群聊传 targetUserId）。',
+  qq_react_emoji: '对指定消息贴表情回应（如 76 赞、66 爱心、128077 👍）。',
+  qq_recall_message: '撤回机器人自己刚发出的消息。',
+  qq_adjust_affection: '独立调整会话成员好感度（不发文字仅潜水加减分时用）。',
+  qq_slang_query: '查询当前群聊黑话与网络梗词典。',
+  qq_shared_memory_list: '查询跨端共享记忆账本。',
+  qq_shared_memory_add: '向跨端共享记忆账本写入值得同步给主人记住的事项或群聊趣事。',
+  qq_reminder_add: '设置持久化定时闹钟或每日提醒（daily/weekdays/once）。',
+  qq_reminder_list: '查询当前会话已保存的定时闹钟列表。',
+  qq_reminder_remove: '按 id 删除一条定时闹钟。',
+  qq_schedule_view: '查看猫猫今日/明日/昨日的完整生活日程与穿搭安排。',
+  qq_schedule_adjust: '临时调整猫猫今日/明日日程或穿搭。',
+  qq_owner_proactive_control: '主人私聊专用：管理主动搭话、休眠与三档催促闹钟。',
+  bili_read_video: '解析 B 站视频标题、UP主、字幕、热评与 3×3 九宫格画面或封面。',
+  bili_search_videos: '按关键词搜索 B 站视频列表。',
+  music_listen: '解析网易云/QQ音乐歌曲信息、歌词、热评及试听音频 filePath（供 read_file 原生收听）。',
+  music_search: '在网易云与 QQ 音乐搜索歌曲。',
+  qq_share_music: '搜歌并向当前会话发送可播放音乐分享卡片（支持 comment 与 throughSeq）。',
+  desktop_hakimi_memory_list: '【桌面主人专用】读取跨端共享记忆账本。',
+  desktop_hakimi_memory_add: '【桌面主人专用】写入跨端共享记忆（默认 owner 私密层）。',
+  desktop_hakimi_memory_delete: '【桌面主人专用】按 id 删除跨端共享记忆。',
+});
+
+const CLIENT_LS_SLIM_HIDDEN_OPTIONAL_FIELDS = Object.freeze({
+  qq_send_message: new Set([
+    'gapMode',
+    'gapMs',
+    'gaps',
+    'affectionEmotionTag',
+    'affectionEmotionLabel',
+    'affectionMilestone',
+  ]),
+  qq_adjust_affection: new Set([
+    'emotionTag',
+    'emotionLabel',
+    'milestone',
+  ]),
+});
+
+function compactFieldSchemaForClientLsSlim(toolName, fieldName, zodField) {
+  if (!zodField || typeof zodField.describe !== 'function') return zodField;
+  if (fieldName === 'key') return zodField.describe('会话 key');
+  if (fieldName === 'token') return zodField.describe('会话令牌');
+  if (toolName === 'qq_set_wake_config' && fieldName === 'config') {
+    return z.object({
+      mode: z.string().optional().describe('diving=潜水，active=活跃'),
+      triggers: z.object({
+        atMention: z.boolean().optional(),
+        nameMention: z.boolean().optional(),
+        speakerIds: z.array(z.union([z.number(), z.string()])).max(20).optional(),
+        keywords: z.union([z.array(z.union([z.string(), z.number()])), z.string()]).optional(),
+        question: z.boolean().optional(),
+        poke: z.boolean().optional(),
+        anyMessage: z.boolean().optional(),
+        probability: z.number().optional(),
+      }).passthrough().optional(),
+    }).passthrough().describe('唤醒触发配置');
+  }
+  const rawDesc = typeof zodField.description === 'string' ? zodField.description : '';
+  if (!rawDesc || rawDesc.length <= 28) return zodField;
+  const stripped = rawDesc
+    .replace(/（[^）]{10,}）/g, '')
+    .replace(/\([^)]{14,}\)/g, '')
+    .split(/[；;。]/)[0]
+    .trim();
+  return stripped && stripped.length < rawDesc.length
+    ? zodField.describe(stripped.slice(0, 48))
+    : zodField.describe(rawDesc.slice(0, 48));
+}
+
+const CLIENT_LS_SLIM_BILI_AUTH_TOOLS = new Set([
+  'bili_status',
+  'bili_get_inbox',
+  'bili_get_dm_messages',
+  'bili_send_dm',
+  'bili_reply_comment',
+]);
+
+function detectDefaultDouyinActive(c = cfg) {
+  if (c?.douyin?.enabled === false) return false;
+  if (c?.douyin?.exposeInClientLs === true) return true;
+  if (Array.isArray(c?.douyin?.allowedFriends) && c.douyin.allowedFriends.length > 0) return true;
+  try {
+    return fs.existsSync(path.join(ROOT, 'state', 'douyin-state.json'));
+  } catch {
+    return false;
+  }
+}
+
+function detectDefaultBiliAuthActive(c = cfg) {
+  if (c?.bilibili?.enabled === false) return false;
+  if (c?.bilibili?.ownerMid && String(c.bilibili.ownerMid).trim()) return true;
+  try {
+    return fs.existsSync(path.join(ROOT, 'state', 'bili-auth.json'))
+      || fs.existsSync(path.join(ROOT, 'state', 'bili-cookies.json'));
+  } catch {
+    return false;
+  }
+}
+
+function detectDefaultNcmActive(c = cfg) {
+  if (c?.ncm?.enabled !== true) return false;
+  if (c?.ncm?.exposeInClientLs === true) return true;
+  if (c?.ncm?.cookie && String(c.ncm.cookie).trim()) return true;
+  try {
+    return fs.existsSync(path.join(ROOT, 'state', 'ncm-cookie.json'))
+      || fs.existsSync(path.join(ROOT, 'state', 'ncm-state.json'));
+  } catch {
+    return false;
+  }
+}
+
+const BOOT_DOUYIN_ACTIVE = detectDefaultDouyinActive(cfg);
+const BOOT_BILI_AUTH_ACTIVE = detectDefaultBiliAuthActive(cfg);
+const BOOT_NCM_ACTIVE = detectDefaultNcmActive(cfg);
+
+export function resolveMcpToolRegistrationPolicy(name, {
+  selfKey = SELF_KEY,
+  mcpProfile = RAW_MCP_PROFILE_ENV,
+  mcpHost = RAW_MCP_HOST_ENV,
+  allowedCategories = RAW_MCP_CATEGORIES_ENV,
+  scopedReadOnlyMcp = cfg.socialV2?.fastPath?.scopedReadOnlyMcp,
+  clientLsSlimMcp = cfg.socialV2?.fastPath?.clientLsSlimMcp,
+  preSleepWaitEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true,
+  trpgEnabled = cfg.socialV2?.trpg?.enabled === true,
+  douyinActive = BOOT_DOUYIN_ACTIVE,
+  biliEnabled = cfg.bilibili?.enabled !== false,
+  biliAuthActive = BOOT_BILI_AUTH_ACTIVE,
+  ncmActive = BOOT_NCM_ACTIVE,
+} = {}) {
+  const normSelf = canonicalKey(selfKey) || String(selfKey || '').trim().toLowerCase();
+  const normProfile = String(mcpProfile || '').trim().toLowerCase();
+  const normHost = String(mcpHost || '').trim().toLowerCase();
+  const isGroupSelf = /^(?:wechat:)?group:\d+$/.test(normSelf);
+  const forceGroupProfile = normProfile === 'group_scoped' || normProfile === 'group_readonly';
+
+  let effectiveProfile = 'full';
+  if (normProfile === 'full') {
+    effectiveProfile = 'full';
+  } else if (normProfile === 'client_ls_slim') {
+    effectiveProfile = 'client_ls_slim';
+  } else if (normProfile === 'group_readonly') {
+    effectiveProfile = 'group_readonly';
+  } else if (normProfile === 'group_scoped') {
+    effectiveProfile = 'group_scoped';
+  } else if (isGroupSelf) {
+    effectiveProfile = scopedReadOnlyMcp === true ? 'group_readonly' : 'group_scoped';
+  } else if (!normSelf && clientLsSlimMcp !== false && normHost === 'client-ls') {
+    effectiveProfile = 'client_ls_slim';
+  }
+
+  if ((isGroupSelf || forceGroupProfile) && effectiveProfile !== 'full') {
+    if (GROUP_FORBIDDEN_TOOLS.has(name)) {
+      return { allowed: false, reason: 'groupForbidden', profile: effectiveProfile };
+    }
+  }
+
+  if (effectiveProfile === 'client_ls_slim') {
+    if (CLIENT_LS_SLIM_REDUNDANT_TOOLS.has(name)) {
+      return { allowed: false, reason: 'clientLsSlimRedundant', profile: effectiveProfile };
+    }
+    if (name === 'qq_wait_for_messages' && !preSleepWaitEnabled) {
+      return { allowed: false, reason: 'clientLsSlimNoPreSleep', profile: effectiveProfile };
+    }
+    if ((name === 'qq_roll_dice' || name === 'qq_trpg_sheet') && !trpgEnabled) {
+      return { allowed: false, reason: 'clientLsSlimTrpgOff', profile: effectiveProfile };
+    }
+    if (String(name || '').startsWith('douyin_') && !douyinActive) {
+      return { allowed: false, reason: 'clientLsSlimDouyinIdle', profile: effectiveProfile };
+    }
+    if (String(name || '').startsWith('bili_') && !biliEnabled) {
+      return { allowed: false, reason: 'clientLsSlimBiliOff', profile: effectiveProfile };
+    }
+    if (CLIENT_LS_SLIM_BILI_AUTH_TOOLS.has(name) && !biliAuthActive) {
+      return { allowed: false, reason: 'clientLsSlimBiliUnauthed', profile: effectiveProfile };
+    }
+    if (String(name || '').startsWith('ncm_') && !ncmActive) {
+      return { allowed: false, reason: 'clientLsSlimNcmIdle', profile: effectiveProfile };
+    }
+  }
+
+  if (effectiveProfile === 'group_readonly') {
+    if (GROUP_READONLY_WRITE_TEXT_TOOLS.has(name)) {
+      return { allowed: false, reason: 'scopedReadOnlyTextWrite', profile: effectiveProfile };
+    }
+    const rawCats = String(allowedCategories || '').trim();
+    if (rawCats && rawCats !== '*' && GROUP_ACTION_TOOL_CATEGORY.has(name)) {
+      const allowedSet = rawCats.toLowerCase() === 'none'
+        ? new Set()
+        : new Set(rawCats.split(',').map((item) => item.trim()).filter(Boolean));
+      const toolCat = GROUP_ACTION_TOOL_CATEGORY.get(name);
+      if (!allowedSet.has(toolCat)) {
+        return { allowed: false, reason: `scopedCategory:${toolCat}`, profile: effectiveProfile };
+      }
+    }
+  }
+
+  return { allowed: true, reason: '', profile: effectiveProfile };
+}
+
 export const registeredTools = new Map();
 
 {
@@ -683,6 +975,11 @@ export const registeredTools = new Map();
       disabledTools.push(`${name}(roleRestricted)`);
       return undefined;
     }
+    const scopePolicy = resolveMcpToolRegistrationPolicy(name);
+    if (!scopePolicy.allowed) {
+      disabledTools.push(`${name}(${scopePolicy.reason})`);
+      return undefined;
+    }
     // ── 会话绑定闸门（SELF_KEY）──────────────────────────────────────────────
     //
     // 在**统一注册点**包一层，而不是逐个改 31 个带 key 的工具 —— 逐改容易漏
@@ -693,17 +990,43 @@ export const registeredTools = new Map();
     // 「该不该校验」等于让攻击者自己选考卷。
     const schema = rest.length >= 2 ? rest[rest.length - 2] : undefined;
     const handler = rest[rest.length - 1];
-    const shape = { ...schema };
+    const isClientLsSlim = scopePolicy.profile === 'client_ls_slim';
     const aliases = TOOL_ARGUMENT_ALIASES[name] || {};
     const required = new Set();
-    for (const [canonical, alternatives] of Object.entries(aliases)) {
+    for (const [canonical] of Object.entries(aliases)) {
       if (!schema[canonical].isOptional()) required.add(canonical);
-      shape[canonical] = schema[canonical].optional();
-      for (const alias of alternatives) shape[alias] = schema[canonical].optional().describe(`${canonical} 的别名；请只使用一种写法`);
     }
+    const shape = {};
+    if (isClientLsSlim) {
+      const hiddenSet = CLIENT_LS_SLIM_HIDDEN_OPTIONAL_FIELDS[name] || null;
+      for (const [fieldKey, fieldSchema] of Object.entries(schema || {})) {
+        if (hiddenSet && hiddenSet.has(fieldKey) && fieldSchema?.isOptional?.()) continue;
+        const compacted = compactFieldSchemaForClientLsSlim(name, fieldKey, fieldSchema);
+        shape[fieldKey] = Object.prototype.hasOwnProperty.call(aliases, fieldKey)
+          ? compacted.optional()
+          : compacted;
+      }
+    } else {
+      Object.assign(shape, schema);
+      for (const [canonical, alternatives] of Object.entries(aliases)) {
+        shape[canonical] = schema[canonical].optional();
+        for (const alias of alternatives) shape[alias] = schema[canonical].optional().describe(`${canonical} 的别名；请只使用一种写法`);
+      }
+    }
+    const strictCanonicalValidator = isClientLsSlim ? z.object(schema || {}).strict() : null;
     const guarded = async (args, ...tail) => {
       let canonicalArgs;
-      try { canonicalArgs = foldArgumentAliases(args, aliases, required); }
+      try {
+        canonicalArgs = foldArgumentAliases(args, aliases, required);
+        if (strictCanonicalValidator) {
+          const parsedStrict = strictCanonicalValidator.safeParse(canonicalArgs);
+          if (!parsedStrict.success) {
+            const msg = parsedStrict.error?.issues?.map((i) => `${i.path.join('.') || 'args'}: ${i.message}`).join('; ') || '参数校验失败';
+            return { content: [{ type: 'text', text: `参数错误：${msg}` }], isError: true };
+          }
+          canonicalArgs = parsedStrict.data;
+        }
+      }
       catch (error) { return { content: [{ type: 'text', text: `参数错误：${error.message}` }], isError: true }; }
       if (SHARED_MEMORY_KEY_TOOLS.has(name)) {
         const denial = sharedMemoryKeyGuard(canonicalArgs?.key);
@@ -728,7 +1051,13 @@ export const registeredTools = new Map();
     };
     // 旧 tool(rawShape) 的默认策略是 strip；改用公开注册接口保留 strict，未知键明确失败。
     registeredTools.set(name, guarded);
-    return registerTool(name, { description: rest[0], inputSchema: z.object(shape).strict() }, guarded);
+    const effectiveDesc = (isClientLsSlim && CLIENT_LS_SLIM_TOOL_DESCRIPTIONS[name])
+      ? CLIENT_LS_SLIM_TOOL_DESCRIPTIONS[name]
+      : rest[0];
+    const effectiveInputSchema = isClientLsSlim
+      ? z.object(shape).passthrough()
+      : z.object(shape).strict();
+    return registerTool(name, { description: effectiveDesc, inputSchema: effectiveInputSchema }, guarded);
   };
 }
 
@@ -3533,7 +3862,16 @@ server.tool(
   },
 );
 
-const IS_MAIN = Boolean(process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url));
+const IS_MAIN = (() => {
+  if (!process.argv[1]) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  if (path.resolve(process.argv[1]) === selfPath) return true;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(selfPath);
+  } catch {
+    return false;
+  }
+})();
 if (IS_MAIN) {
   await server.connect(new StdioServerTransport());
 }

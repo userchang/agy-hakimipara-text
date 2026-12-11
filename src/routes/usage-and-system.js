@@ -1,11 +1,13 @@
 /**
- * 用量分析（Token / Prompt Audit）与系统版本热更新 HTTP 路由模块 (src/routes/usage-and-system.js)
+ * 用量分析（Token / Prompt Audit）、环境体检 Doctor 与系统版本热更新 HTTP 路由模块 (src/routes/usage-and-system.js)
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { estimatePreToggleSavings } from '../prompt-audit.js';
 import { ensureRuntimeInitialized, resolveNodeRuntimeExecutable } from '../runtime-paths.js';
+import { runSystemDoctor } from '../doctor.js';
+import { probeClientLsSpeedupHealth } from '../client-ls-runner.js';
 
 const PROCESS_BOOT_ID = `${process.pid}-${Date.now().toString(36)}`;
 
@@ -63,6 +65,10 @@ export function createUsageAndSystemRoutes(ctx) {
     readConfigObject,
     atomicWriteJson,
     tokenLedger,
+    runtimeDb = null,
+    sqliteMemory = null,
+    elasticRollover = null,
+    isOnebotConnected = null,
     promptAudit,
     runtimeMetrics,
     silenceJudge,
@@ -153,6 +159,15 @@ export function createUsageAndSystemRoutes(ctx) {
         sendJson(detail);
         return true;
       }
+      if (req.method === 'GET' && url.pathname === '/api/tokens/daily-bill') {
+        const days = Math.min(365, Math.max(1, Number(url.searchParams.get('days')) || 14));
+        const key = String(url.searchParams.get('key') ?? '').trim();
+        const bill = runtimeDb && typeof runtimeDb.queryDailyBill === 'function'
+          ? runtimeDb.queryDailyBill({ days, sessionKey: key })
+          : { minDay: '', days: [], bySession: [], totals: { turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, cacheHitRatePct: 0, estimatedCost: 0 } };
+        sendJson({ ok: true, symbol: priceTable?.symbol || '¥', ...bill });
+        return true;
+      }
       if (req.method === 'GET' && url.pathname === '/api/tokens/recent') {
         const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 50));
         sendJson({ ok: true, symbol: priceTable.symbol, entries: tokenLedger.recent(limit) });
@@ -160,6 +175,7 @@ export function createUsageAndSystemRoutes(ctx) {
       }
       if (req.method === 'POST' && url.pathname === '/api/tokens/reset') {
         tokenLedger.reset();
+        try { runtimeDb?.resetTokenRollups?.(); } catch {}
         log('控制台：token 用量账本已重置');
         sendJson({ ok: true });
         return true;
@@ -171,6 +187,72 @@ export function createUsageAndSystemRoutes(ctx) {
     if (url.pathname.startsWith('/api/system/')) {
       if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
         sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/system/doctor') {
+        const report = await runSystemDoctor({
+          rootDir: ROOT,
+          cfg,
+          sqliteMemory,
+          runtimeDb,
+          onebotConnected: typeof isOnebotConnected === 'function' ? Boolean(isOnebotConnected()) : null,
+        });
+        sendJson(report);
+        return true;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/system/runtime-queue') {
+        sendJson({
+          ok: true,
+          runtimeQueue: runtimeDb?.getQueueStats?.() || null,
+          elasticRollover: elasticRollover?.getPoolStats?.() || null,
+          memoryDlq: sqliteMemory?.getDlqStats?.() || null,
+        });
+        return true;
+      }
+      const buildFastPathSummary = () => {
+        const fp = cfg?.socialV2?.fastPath && typeof cfg.socialV2.fastPath === 'object' ? cfg.socialV2.fastPath : {};
+        return {
+          enabled: fp.enabled !== false,
+          clientLsSlimMcp: fp.clientLsSlimMcp !== false,
+          streamFirstBubble: fp.streamFirstBubble !== false,
+          streamSentenceSplit: fp.streamSentenceSplit !== false,
+          compactGroupLifePrompt: fp.compactGroupLifePrompt !== false,
+          lazyToolGuides: fp.lazyToolGuides !== false,
+          asyncVisionBackfill: fp.asyncVisionBackfill !== false,
+          scopedReadOnlyMcp: fp.scopedReadOnlyMcp ?? 'auto',
+        };
+      };
+      if (req.method === 'GET' && url.pathname === '/api/system/client-ls-speedup') {
+        sendJson({
+          ok: true,
+          backendMode: String(cfg?.agy?.mode || 'auto'),
+          fastPath: buildFastPathSummary(),
+          metrics: runtimeMetrics?.getSnapshot?.()?.clientLsSpeedup || null,
+        });
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/system/client-ls-speedup/bench') {
+        try {
+          let body = {};
+          try {
+            body = (await readBody()) || {};
+          } catch {
+            body = {};
+          }
+          const probe = await probeClientLsSpeedupHealth({
+            refreshMcp: body?.refreshMcp === true,
+            log,
+          });
+          sendJson({
+            ok: true,
+            backendMode: String(cfg?.agy?.mode || 'auto'),
+            fastPath: buildFastPathSummary(),
+            probe,
+            metrics: runtimeMetrics?.getSnapshot?.()?.clientLsSpeedup || null,
+          });
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
+        }
         return true;
       }
       if (req.method === 'GET' && url.pathname === '/api/system/version') {
