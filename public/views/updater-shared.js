@@ -1531,23 +1531,110 @@ document.getElementById('cgCompactAllBtn')?.addEventListener('click', async func
 });
 
 
-// ── 热插拔扩展插件 & 表情包批量运维面板（operations 页签）────────────────────
+// ── 热插拔扩展插件 & 表情包批量运维面板（operations 页签 + 左侧动态胶囊）────────────
 const extExpandedIds = new Set();
+const extGuideCache = new Map();
+const STORAGE_HIDDEN_PLUGINS_KEY = 'agy-hakimipara-hidden-plugins';
+let __lastExtensionsPayload = null;
+window.__installedExtensionsMap = window.__installedExtensionsMap instanceof Map ? window.__installedExtensionsMap : new Map();
+window.__extCapsuleAliases = window.__extCapsuleAliases && typeof window.__extCapsuleAliases === 'object'
+  ? window.__extCapsuleAliases
+  : Object.create(null);
 
-function renderExtensionDetailRow(ext) {
+function readHiddenPluginIds() {
+  try {
+    const raw = typeof safeStorageGet === 'function'
+      ? safeStorageGet(STORAGE_HIDDEN_PLUGINS_KEY)
+      : window.localStorage.getItem(STORAGE_HIDDEN_PLUGINS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.map((x) => String(x || '').trim()).filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}
+
+function writeHiddenPluginIds(idSet) {
+  const arr = [...idSet].filter(Boolean).sort();
+  const text = JSON.stringify(arr);
+  if (typeof safeStorageSet === 'function') {
+    safeStorageSet(STORAGE_HIDDEN_PLUGINS_KEY, text);
+  } else {
+    try { window.localStorage.setItem(STORAGE_HIDDEN_PLUGINS_KEY, text); } catch {}
+  }
+}
+
+window.isPluginCapsuleHidden = function isPluginCapsuleHidden(id) {
+  return readHiddenPluginIds().has(String(id || '').trim());
+};
+
+window.setPluginCapsuleHidden = function setPluginCapsuleHidden(id, hidden) {
+  const clean = String(id || '').trim();
+  if (!clean) return false;
+  const set = readHiddenPluginIds();
+  if (hidden) set.add(clean);
+  else set.delete(clean);
+  writeHiddenPluginIds(set);
+  if (__lastExtensionsPayload) {
+    renderExtensionsTable(__lastExtensionsPayload);
+  } else if (typeof window.syncSidebarPluginCapsules === 'function') {
+    window.syncSidebarPluginCapsules([...window.__installedExtensionsMap.values()], set);
+  }
+  if (typeof currentConsolePage === 'string' && currentConsolePage === `ext:${clean}`) {
+    window.renderExtensionCapsulePage?.(clean);
+  }
+  if (typeof showConsoleToast === 'function') {
+    showConsoleToast(hidden ? `已隐藏插件「${clean}」到侧边栏“已隐藏插件”` : `已恢复显示插件「${clean}」胶囊`);
+  }
+  return Boolean(hidden);
+};
+
+window.syncInstalledExtensionsData = function syncInstalledExtensionsData(data) {
+  if (data && Array.isArray(data.extensions)) {
+    __lastExtensionsPayload = data;
+  }
+  const list = Array.isArray(data?.extensions)
+    ? data.extensions
+    : [...window.__installedExtensionsMap.values()];
+  const map = new Map();
+  const aliases = Object.create(null);
+  const reservedPages = typeof consolePages === 'object' && consolePages ? consolePages : {};
+  const reservedAliases = typeof consolePageAliases === 'object' && consolePageAliases ? consolePageAliases : {};
+  for (const ext of list) {
+    if (!ext || !ext.id) continue;
+    map.set(ext.id, ext);
+    const capId = String(ext.capsuleId || '').trim();
+    if (capId && !Object.hasOwn(reservedPages, capId) && !Object.hasOwn(reservedAliases, capId)) {
+      aliases[capId] = `ext:${ext.id}`;
+    }
+  }
+  window.__installedExtensionsMap = map;
+  window.__extCapsuleAliases = aliases;
+  if (typeof window.syncSidebarPluginCapsules === 'function') {
+    window.syncSidebarPluginCapsules(list, readHiddenPluginIds());
+  }
+  if (typeof currentConsolePage === 'string' && currentConsolePage.startsWith('ext:')) {
+    const viewingId = currentConsolePage.slice(4);
+    if (map.has(viewingId)) {
+      window.renderExtensionCapsulePage?.(viewingId);
+    } else if (typeof setConsolePage === 'function') {
+      setConsolePage('overview');
+    }
+  }
+};
+
+function buildExtensionSettingsHtml(ext, { idPrefix = 'ext_cfg_' } = {}) {
   const id = esc(ext.id);
   const settings = Array.isArray(ext.settings) ? ext.settings : [];
   const cfg = ext.config && typeof ext.config === 'object' ? ext.config : {};
   const secretMap = ext.secretConfigured && typeof ext.secretConfigured === 'object' ? ext.secretConfigured : {};
-  const actions = Array.isArray(ext.actions) ? ext.actions : [];
-  const cmds = Array.isArray(ext.commands) ? ext.commands : [];
 
-  let settingsHtml = '';
   if (settings.length > 0) {
     const fieldsHtml = settings.map((s) => {
       const k = esc(s.key);
       const val = cfg[s.key];
-      const fieldId = `ext_cfg_${id}_${k}`;
+      const fieldId = `${idPrefix}${id}_${k}`;
       const descHtml = s.description ? `<div class="meta" style="margin-top:2px">${esc(s.description)}</div>` : '';
       if (s.type === 'boolean') {
         return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 8px;border-radius:8px;background:var(--surface)">
@@ -1593,7 +1680,7 @@ function renderExtensionDetailRow(ext) {
         ${descHtml}
       </div>`;
     }).join('');
-    settingsHtml = `
+    return `
       <div style="margin-bottom:10px">
         <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
           <strong style="font-size:12.5px">⚙️ 插件设置（实时生效）</strong>
@@ -1603,139 +1690,50 @@ function renderExtensionDetailRow(ext) {
         </div>
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(210px,100%),1fr));gap:8px" data-ext-form="${id}">${fieldsHtml}</div>
       </div>`;
-  } else {
-    const rawJsonText = JSON.stringify(cfg || {}, null, 2);
-    settingsHtml = `
-      <div style="margin-bottom:10px">
-        <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
-          <strong style="font-size:12.5px">⚙️ 自定义 JSON 配置（该扩展未声明可视化字段，可直接编辑持久化配置）</strong>
-          <button type="button" class="small primary" data-ext-save-json="${id}">💾 保存 JSON 配置</button>
-        </div>
-        <textarea rows="4" data-ext-json-input="${id}" spellcheck="false" style="width:100%;font-family:ui-monospace,Consolas,monospace;font-size:12px">${esc(rawJsonText)}</textarea>
-      </div>`;
   }
-
-  const actionsHtml = actions.length > 0
-    ? `<div style="margin-bottom:10px">
-        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px">⚡ 快捷调试动作</div>
-        <div class="row" style="gap:6px;flex-wrap:wrap">
-          ${actions.map((a) => `<button type="button" class="small" data-ext-action="${id}" data-ext-action-id="${esc(a.id)}" title="${esc(a.description || a.id)}">${esc(a.label || a.id)}</button>`).join('')}
-        </div>
-      </div>`
-    : '';
-
-  const cmdHtml = cmds.length > 0
-    ? `<div>
-        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px">🧪 试跑斜杠命令</div>
-        <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
-          <input type="text" data-ext-test-input="${id}" value="${esc(cmds[0])}" placeholder="输入测试指令，例如 ${esc(cmds[0])} 参数" style="flex:1;min-width:200px">
-          <button type="button" class="small" data-ext-test-run="${id}">▶ 试跑</button>
-        </div>
-      </div>`
-    : '';
-
-  return `<tr class="ext-detail-row" data-ext-detail="${id}">
-    <td colspan="7" style="padding:10px 12px;background:var(--surface-sunken)">
-      ${settingsHtml}
-      ${actionsHtml}
-      ${cmdHtml}
-      <div class="meta" data-ext-debug-out="${id}" style="margin-top:8px;white-space:pre-wrap;word-break:break-word"></div>
-    </td>
-  </tr>`;
+  const rawJsonText = JSON.stringify(cfg || {}, null, 2);
+  return `
+    <div style="margin-bottom:10px">
+      <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+        <strong style="font-size:12.5px">⚙️ 自定义 JSON 配置（该扩展未声明可视化字段，可直接编辑持久化配置）</strong>
+        <button type="button" class="small primary" data-ext-save-json="${id}">💾 保存 JSON 配置</button>
+      </div>
+      <textarea rows="4" data-ext-json-input="${id}" spellcheck="false" style="width:100%;font-family:ui-monospace,Consolas,monospace;font-size:12px">${esc(rawJsonText)}</textarea>
+    </div>`;
 }
 
-function renderExtensionsTable(data) {
-  const listEl = document.getElementById('extList');
-  const dirEl = document.getElementById('extDirHint');
-  if (dirEl && data?.stats?.extensionsDir) {
-    const sbTag = data.stats.sandboxed
-      ? ` · 🛡️ 无密钥子进程沙箱${data.stats.sandboxPid ? ` (PID ${data.stats.sandboxPid})` : '（按需唤醒）'}`
-      : '';
-    dirEl.textContent = `目录：${data.stats.extensionsDir}${sbTag}`;
-  }
-  if (!listEl) return;
-  const list = Array.isArray(data?.extensions) ? data.extensions : [];
-  if (!list.length) {
-    listEl.innerHTML = '<div class="meta">当前未加载活动扩展；可在数据目录 <code>extensions/</code> 中把 <code>_example-ping.example.mjs</code> 改名为 <code>ping.mjs</code> 测试热加载。</div>';
-    return;
-  }
-  let html = '<table><tr><th>扩展名 / ID</th><th>归属模块</th><th>版本</th><th>能力</th><th>状态</th><th>统计 / 错误</th><th>操作</th></tr>';
-  for (const ext of list) {
-    const caps = [
-      ...(ext.commands || []).map((c) => `<code>${esc(c)}</code>`),
-      ...(ext.hooks || []).map((h) => `<span class="pill b">${esc(h)}</span>`),
-      ...(ext.actions || []).length ? [`<span class="pill">${ext.actions.length} 动作</span>`] : [],
-      ...(ext.settings || []).length ? [`<span class="pill">${ext.settings.length} 配置项</span>`] : [],
-    ].join(' ') || '<span class="meta">无</span>';
-    const stateBadge = ext.loadFailed
-      ? '<span class="pill r">加载失败</span>'
-      : (ext.enabled ? '<span class="pill g">已启用</span>' : '<span class="pill y">已停用</span>');
-    const sourceBadge = ext.source === 'market'
-      ? '<span class="pill b" style="font-size:10.5px">商店</span>'
-      : '<span class="pill" style="font-size:10.5px">本地</span>';
-    const modBadge = `<span class="pill">${esc(ext.moduleLabel || '管理与运维')}</span>`;
-    const statLine = `命中 ${Number(ext.hitCount) || 0} · 异常 ${Number(ext.errorCount) || 0}`
-      + (ext.lastError ? `<div class="meta err">${esc(ext.lastError)}</div>` : '');
-    const expanded = extExpandedIds.has(ext.id);
-    const uninstallBtn = ext.source === 'market'
-      ? `<button type="button" class="small danger" data-ext-remove="${esc(ext.id)}">卸载</button>`
-      : '';
-    html += '<tr>'
-      + `<td><b>${esc(ext.name)}</b> <code style="font-size:11px">${esc(ext.id)}</code> ${sourceBadge}<div class="meta">${esc(ext.description || ext.fileName || '')}</div></td>`
-      + `<td>${modBadge}</td>`
-      + `<td>${esc(ext.version || '1.0.0')}</td>`
-      + `<td>${caps}</td>`
-      + `<td>${stateBadge}</td>`
-      + `<td class="meta">${statLine}</td>`
-      + `<td style="white-space:nowrap"><div class="row" style="gap:6px;flex-wrap:nowrap">`
-      + `<button type="button" class="small${expanded ? ' primary' : ''}" data-ext-expand="${esc(ext.id)}" ${ext.loadFailed ? 'disabled' : ''}>${expanded ? '收起' : '⚙️ 设置/调试'}</button>`
-      + `<button type="button" class="small" data-ext-toggle="${esc(ext.id)}" data-ext-next="${ext.enabled ? '0' : '1'}" ${ext.loadFailed ? 'disabled' : ''}>${ext.enabled ? '停用' : '启用'}</button>`
-      + uninstallBtn
-      + `</div></td>`
-      + '</tr>';
-    if (expanded && !ext.loadFailed) {
-      html += renderExtensionDetailRow(ext);
-    }
-  }
-  listEl.innerHTML = html + '</table>';
+function buildExtensionActionsHtml(ext) {
+  const id = esc(ext.id);
+  const actions = Array.isArray(ext.actions) ? ext.actions : [];
+  if (!actions.length) return '';
+  return `<div style="margin-bottom:10px">
+    <div style="font-size:12.5px;font-weight:600;margin-bottom:6px">⚡ 快捷调试动作</div>
+    <div class="row" style="gap:6px;flex-wrap:wrap">
+      ${actions.map((a) => `<button type="button" class="small" data-ext-action="${id}" data-ext-action-id="${esc(a.id)}" title="${esc(a.description || a.id)}">${esc(a.label || a.id)}</button>`).join('')}
+    </div>
+  </div>`;
+}
 
-  listEl.querySelectorAll('[data-ext-expand]').forEach((btn) => btn.addEventListener('click', () => {
-    const id = btn.dataset.extExpand;
-    if (extExpandedIds.has(id)) extExpandedIds.delete(id);
-    else extExpandedIds.add(id);
-    renderExtensionsTable(data);
-  }));
+function buildExtensionCommandHtml(ext) {
+  const id = esc(ext.id);
+  const cmds = Array.isArray(ext.commands) ? ext.commands : [];
+  if (!cmds.length) return '';
+  return `<div style="margin-bottom:6px">
+    <div style="font-size:12.5px;font-weight:600;margin-bottom:6px">🧪 试跑斜杠命令</div>
+    <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
+      <input type="text" data-ext-test-input="${id}" value="${esc(cmds[0])}" placeholder="输入测试指令，例如 ${esc(cmds[0])} 参数" style="flex:1;min-width:200px">
+      <button type="button" class="small" data-ext-test-run="${id}">▶ 试跑</button>
+    </div>
+  </div>`;
+}
 
-  listEl.querySelectorAll('[data-ext-toggle]').forEach((btn) => btn.addEventListener('click', async () => {
-    const id = btn.dataset.extToggle;
-    const enabled = btn.dataset.extNext === '1';
-    btn.disabled = true;
-    try {
-      const r = await api('/api/extensions/toggle', 'POST', { id, enabled });
-      if (r?.ok) {
-        renderExtensionsTable(r);
-        if (typeof window.refreshExtensionMarket === 'function') void window.refreshExtensionMarket();
-        showConsoleToast(`扩展 ${id} 已${enabled ? '启用' : '停用'}`);
-      } else {
-        uiAlert('❌ ' + (r?.error || '操作失败'));
-      }
-    } finally {
-      btn.disabled = false;
-    }
-  }));
+function bindExtensionDetailControls(containerEl, { onAfterAction } = {}) {
+  if (!containerEl) return;
 
-  listEl.querySelectorAll('[data-ext-remove]').forEach((btn) => btn.addEventListener('click', async () => {
-    const id = btn.dataset.extRemove;
-    if (!id) return;
-    if (typeof window.uninstallMarketExtension === 'function') {
-      await window.uninstallMarketExtension(id);
-    }
-  }));
-
-  listEl.querySelectorAll('[data-ext-save-cfg]').forEach((btn) => btn.addEventListener('click', async () => {
+  containerEl.querySelectorAll('[data-ext-save-cfg]').forEach((btn) => btn.addEventListener('click', async () => {
     const id = btn.dataset.extSaveCfg;
-    const form = listEl.querySelector(`[data-ext-form="${CSS.escape(id)}"]`);
-    const outEl = listEl.querySelector(`[data-ext-debug-out="${CSS.escape(id)}"]`);
+    const form = containerEl.querySelector(`[data-ext-form="${CSS.escape(id)}"]`);
+    const outEl = containerEl.querySelector(`[data-ext-debug-out="${CSS.escape(id)}"]`);
     if (!form) return;
     const patch = {};
     form.querySelectorAll('[data-ext-field]').forEach((el) => {
@@ -1765,10 +1763,10 @@ function renderExtensionsTable(data) {
     }
   }));
 
-  listEl.querySelectorAll('[data-ext-save-json]').forEach((btn) => btn.addEventListener('click', async () => {
+  containerEl.querySelectorAll('[data-ext-save-json]').forEach((btn) => btn.addEventListener('click', async () => {
     const id = btn.dataset.extSaveJson;
-    const ta = listEl.querySelector(`[data-ext-json-input="${CSS.escape(id)}"]`);
-    const outEl = listEl.querySelector(`[data-ext-debug-out="${CSS.escape(id)}"]`);
+    const ta = containerEl.querySelector(`[data-ext-json-input="${CSS.escape(id)}"]`);
+    const outEl = containerEl.querySelector(`[data-ext-debug-out="${CSS.escape(id)}"]`);
     if (!ta) return;
     let parsed;
     try {
@@ -1796,10 +1794,10 @@ function renderExtensionsTable(data) {
     }
   }));
 
-  listEl.querySelectorAll('[data-ext-action]').forEach((btn) => btn.addEventListener('click', async () => {
+  containerEl.querySelectorAll('[data-ext-action]').forEach((btn) => btn.addEventListener('click', async () => {
     const id = btn.dataset.extAction;
     const action = btn.dataset.extActionId;
-    const outEl = listEl.querySelector(`[data-ext-debug-out="${CSS.escape(id)}"]`);
+    const outEl = containerEl.querySelector(`[data-ext-debug-out="${CSS.escape(id)}"]`);
     btn.disabled = true;
     if (outEl) { outEl.textContent = `正在执行 ${action}…`; outEl.className = 'meta'; }
     try {
@@ -1814,15 +1812,16 @@ function renderExtensionsTable(data) {
           outEl.className = 'meta err';
         }
       }
+      if (typeof onAfterAction === 'function') await onAfterAction(id, action, r);
     } finally {
       btn.disabled = false;
     }
   }));
 
-  listEl.querySelectorAll('[data-ext-test-run]').forEach((btn) => btn.addEventListener('click', async () => {
+  containerEl.querySelectorAll('[data-ext-test-run]').forEach((btn) => btn.addEventListener('click', async () => {
     const id = btn.dataset.extTestRun;
-    const inp = listEl.querySelector(`[data-ext-test-input="${CSS.escape(id)}"]`);
-    const outEl = listEl.querySelector(`[data-ext-debug-out="${CSS.escape(id)}"]`);
+    const inp = containerEl.querySelector(`[data-ext-test-input="${CSS.escape(id)}"]`);
+    const outEl = containerEl.querySelector(`[data-ext-debug-out="${CSS.escape(id)}"]`);
     const text = inp?.value?.trim() || '';
     if (!text) return;
     btn.disabled = true;
@@ -1844,13 +1843,419 @@ function renderExtensionsTable(data) {
   }));
 }
 
+function renderExtensionDetailRow(ext) {
+  const id = esc(ext.id);
+  const settingsHtml = buildExtensionSettingsHtml(ext, { idPrefix: 'ext_cfg_' });
+  const actionsHtml = buildExtensionActionsHtml(ext);
+  const cmdHtml = buildExtensionCommandHtml(ext);
+
+  return `<tr class="ext-detail-row" data-ext-detail="${id}">
+    <td colspan="7" style="padding:10px 12px;background:var(--surface-sunken)">
+      ${settingsHtml}
+      ${actionsHtml}
+      ${cmdHtml}
+      <div class="meta" data-ext-debug-out="${id}" style="margin-top:8px;white-space:pre-wrap;word-break:break-word"></div>
+    </td>
+  </tr>`;
+}
+
+function renderSetupGuideHtml(ext, state) {
+  const id = esc(ext.id);
+  if (!ext.hasSetupGuide) return '';
+  if (!ext.enabled || ext.loadFailed) {
+    return `<div class="ext-guide-card">
+      <div class="meta">请先启用扩展且确保加载正常后，再使用交互式环境引导。</div>
+    </div>`;
+  }
+  if (!state || state.loading) {
+    return `<div class="ext-guide-card">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <strong>🧭 初始化与环境检测引导</strong>
+        <span class="meta">正在检测运行环境…</span>
+      </div>
+    </div>`;
+  }
+  if (state.error) {
+    return `<div class="ext-guide-card">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <strong>🧭 初始化与环境检测引导</strong>
+        <button type="button" class="small" data-ext-guide-refresh="${id}">🔄 重试</button>
+      </div>
+      <div class="meta err" style="margin-top:6px">❌ ${esc(state.error)}</div>
+    </div>`;
+  }
+  const guide = state.guide;
+  if (!guide) return '';
+
+  const checksHtml = (guide.checks || []).map((c) => {
+    const badgeCls = c.status === 'ok' ? 'g' : (c.status === 'warn' ? 'y' : (c.status === 'missing' ? 'r' : 'b'));
+    const badgeTxt = c.status === 'ok' ? '就绪' : (c.status === 'warn' ? '可选' : (c.status === 'missing' ? '未配置' : '提示'));
+    const actBtn = c.actionId
+      ? `<button type="button" class="small primary" data-ext-guide-action="${id}" data-ext-action-id="${esc(c.actionId)}">${esc(c.actionLabel || '立即配置')}</button>`
+      : '';
+    return `<div class="ext-guide-check">
+      <div class="ext-guide-check-main">
+        <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
+          <span class="pill ${badgeCls}">${badgeTxt}</span>
+          <strong>${esc(c.label)}</strong>
+        </div>
+        ${c.detail ? `<div class="meta">${esc(c.detail)}</div>` : ''}
+      </div>
+      ${actBtn}
+    </div>`;
+  }).join('');
+
+  const stepsHtml = (guide.steps || []).map((st, idx) => {
+    const cmdHtml = st.command
+      ? `<div class="ext-guide-cmd"><code>${esc(st.command)}</code><button type="button" class="small" data-ext-guide-copy="${esc(st.command)}">复制</button></div>`
+      : '';
+    const actBtn = st.actionId
+      ? `<button type="button" class="small primary" data-ext-guide-action="${id}" data-ext-action-id="${esc(st.actionId)}">${esc(st.actionLabel || '一键执行')}</button>`
+      : '';
+    const linkBtn = st.url
+      ? `<a class="small ext-guide-extlink" href="${esc(st.url)}" target="_blank" rel="noopener noreferrer">${esc(st.urlLabel || '查看文档')} ↗</a>`
+      : '';
+    return `<div class="ext-guide-step">
+      <div class="ext-guide-step-title"><span class="ext-guide-num">${idx + 1}</span><span>${esc(st.title || `步骤 ${idx + 1}`)}</span></div>
+      ${st.detail ? `<div class="meta">${esc(st.detail)}</div>` : ''}
+      ${cmdHtml}
+      ${(actBtn || linkBtn) ? `<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:4px">${actBtn}${linkBtn}</div>` : ''}
+    </div>`;
+  }).join('');
+
+  const linksHtml = (guide.links || []).length > 0
+    ? `<div class="ext-guide-links">${guide.links.map((lk) => (
+        `<a class="pill b" href="${esc(lk.url)}" target="_blank" rel="noopener noreferrer">${esc(lk.label)}${lk.license ? ` (${esc(lk.license)})` : ''} ↗</a>`
+      )).join('')}</div>`
+    : '';
+
+  return `<div class="ext-guide-card">
+    <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <strong>🧭 ${esc(guide.title || '初始化引导')}</strong>
+      <button type="button" class="small" data-ext-guide-refresh="${id}">🔄 刷新检测</button>
+    </div>
+    ${guide.summary ? `<div class="meta" style="margin-top:6px">${esc(guide.summary)}</div>` : ''}
+    ${guide.notice ? `<div class="ext-guide-notice">${esc(guide.notice)}</div>` : ''}
+    ${checksHtml ? `<div class="ext-guide-checks">${checksHtml}</div>` : ''}
+    ${stepsHtml ? `<div class="ext-guide-steps">${stepsHtml}</div>` : ''}
+    ${linksHtml}
+    <div class="meta" data-ext-guide-out="${id}" style="margin-top:8px;white-space:pre-wrap;word-break:break-word"></div>
+  </div>`;
+}
+
+async function fetchExtensionSetupGuide(extId, { force = false } = {}) {
+  const clean = String(extId || '').trim();
+  if (!clean) return;
+  const cur = extGuideCache.get(clean);
+  if (cur?.loading) return;
+  if (cur?.guide && !force) return;
+  extGuideCache.set(clean, { loading: true, guide: null, error: '' });
+  try {
+    const r = await api(`/api/extensions/setup-guide?id=${encodeURIComponent(clean)}`);
+    if (r?.ok) {
+      extGuideCache.set(clean, { loading: false, guide: r.guide || null, error: '' });
+    } else {
+      extGuideCache.set(clean, { loading: false, guide: null, error: r?.error || '读取初始化引导失败' });
+    }
+  } catch (err) {
+    extGuideCache.set(clean, { loading: false, guide: null, error: err?.message ?? String(err) });
+  }
+  const slot = document.querySelector(`#extCapsulePage [data-ext-guide-slot="${CSS.escape(clean)}"]`);
+  const ext = window.__installedExtensionsMap.get(clean);
+  if (slot && ext) {
+    slot.innerHTML = renderSetupGuideHtml(ext, extGuideCache.get(clean));
+    bindSetupGuideEvents(slot);
+  }
+}
+
+function bindSetupGuideEvents(rootEl) {
+  if (!rootEl) return;
+  rootEl.querySelectorAll('[data-ext-guide-refresh]').forEach((btn) => btn.addEventListener('click', () => {
+    void fetchExtensionSetupGuide(btn.dataset.extGuideRefresh, { force: true });
+  }));
+  rootEl.querySelectorAll('[data-ext-guide-copy]').forEach((btn) => btn.addEventListener('click', async () => {
+    const cmd = btn.dataset.extGuideCopy || '';
+    if (!cmd) return;
+    let copied = false;
+    if (typeof copyTextWithFallback === 'function') copied = await copyTextWithFallback(cmd);
+    else if (navigator.clipboard?.writeText) {
+      try { await navigator.clipboard.writeText(cmd); copied = true; } catch {}
+    }
+    if (copied && typeof showConsoleToast === 'function') showConsoleToast('✅ 已复制命令');
+  }));
+  rootEl.querySelectorAll('[data-ext-guide-action]').forEach((btn) => btn.addEventListener('click', async () => {
+    const id = btn.dataset.extGuideAction;
+    const action = btn.dataset.extActionId;
+    const outEl = rootEl.querySelector(`[data-ext-guide-out="${CSS.escape(id)}"]`);
+    btn.disabled = true;
+    if (outEl) { outEl.textContent = `正在执行 ${action}（下载类操作可能需要数秒至数十秒）…`; outEl.className = 'meta'; }
+    try {
+      const r = await api('/api/extensions/action', 'POST', { id, action });
+      if (outEl) {
+        const resultText = typeof r?.result === 'string'
+          ? r.result
+          : (r?.result?.message || JSON.stringify(r?.result ?? null, null, 2));
+        if (r?.ok) {
+          outEl.textContent = `✅ ${resultText}`;
+          outEl.className = 'meta ok';
+        } else {
+          outEl.textContent = `❌ 失败：${r?.error || '未知错误'}`;
+          outEl.className = 'meta err';
+        }
+      }
+      await fetchExtensionSetupGuide(id, { force: true });
+    } finally {
+      btn.disabled = false;
+    }
+  }));
+}
+
+window.renderExtensionCapsulePage = function renderExtensionCapsulePage(extId, { forceGuide = false } = {}) {
+  const pageEl = document.getElementById('extCapsulePage');
+  if (!pageEl) return;
+  const clean = String(extId || '').trim();
+  const ext = window.__installedExtensionsMap.get(clean);
+  if (!ext) {
+    pageEl.innerHTML = `<div class="meta">未找到插件「${esc(clean)}」，可能已被卸载或移除。</div>
+      <div class="row" style="margin-top:10px"><button type="button" class="small" data-ext-cap-home="1">返回运行总览</button></div>`;
+    pageEl.querySelector('[data-ext-cap-home]')?.addEventListener('click', () => setConsolePage?.('overview'));
+    return;
+  }
+
+  const id = esc(ext.id);
+  const displayName = esc(ext.capsuleLabel || ext.name || ext.id);
+  const hiddenNow = readHiddenPluginIds().has(ext.id);
+  const statusPill = ext.loadFailed
+    ? '<span class="pill r">加载失败</span>'
+    : (ext.enabled ? '<span class="pill g">已启用</span>' : '<span class="pill y">已停用</span>');
+  const sourcePill = ext.source === 'market' ? '<span class="pill b">商店插件</span>' : '<span class="pill">本地扩展</span>';
+  const hiddenPill = hiddenNow ? '<span class="pill y">已手动隐藏</span>' : '';
+  const capsHtml = (Array.isArray(ext.capabilities) ? ext.capabilities : [])
+    .map((c) => `<span class="pill">${esc(c)}</span>`).join('');
+  const uninstallBtn = ext.source === 'market'
+    ? `<button type="button" class="small danger" data-ext-cap-remove="${id}">🗑️ 卸载</button>`
+    : '';
+
+  const guideState = ext.hasSetupGuide ? extGuideCache.get(ext.id) : null;
+  const guideHtml = ext.hasSetupGuide
+    ? `<div data-ext-guide-slot="${id}">${renderSetupGuideHtml(ext, guideState || { loading: ext.enabled && !ext.loadFailed })}</div>`
+    : '';
+
+  const bodyControls = ext.loadFailed
+    ? `<div class="meta err" style="margin-top:8px">加载错误：${esc(ext.lastError || '未知错误')}</div>`
+    : (ext.enabled
+        ? `<div class="ext-capsule-sections">
+            ${guideHtml}
+            ${buildExtensionSettingsHtml(ext, { idPrefix: 'ext_cap_cfg_' })}
+            ${buildExtensionActionsHtml(ext)}
+            ${buildExtensionCommandHtml(ext)}
+            <div class="meta" data-ext-debug-out="${id}" style="margin-top:8px;white-space:pre-wrap;word-break:break-word"></div>
+          </div>`
+        : '<div class="meta" style="margin-top:10px">当前扩展处于停用状态，点击上方「启用」按钮即可热加载并恢复功能。</div>');
+
+  pageEl.innerHTML = `
+    <div class="ext-capsule-head">
+      <div style="min-width:0;flex:1">
+        <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
+          <h2 style="margin:0">${displayName}</h2>
+          <code style="font-size:11.5px">${id}</code>
+          <span class="meta">v${esc(ext.version || '1.0.0')}</span>
+          <span class="pill b">${esc(ext.moduleLabel || '管理与运维')}</span>
+          ${sourcePill}
+          ${statusPill}
+          ${hiddenPill}
+          ${capsHtml}
+        </div>
+        <div class="meta" style="margin-top:6px">${esc(ext.description || ext.fileName || '')}</div>
+        <div class="meta" style="margin-top:4px">${ext.author ? `作者：${esc(ext.author)} · ` : ''}${ext.license ? `协议：${esc(ext.license)} · ` : ''}命中 ${Number(ext.hitCount) || 0} · 异常 ${Number(ext.errorCount) || 0}</div>
+      </div>
+      <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+        <button type="button" class="small" data-ext-cap-hide="${id}" data-next-hidden="${hiddenNow ? '0' : '1'}">${hiddenNow ? '👁️ 恢复胶囊' : '🙈 隐藏胶囊'}</button>
+        <button type="button" class="small primary" data-ext-cap-toggle="${id}" data-ext-next="${ext.enabled ? '0' : '1'}" ${ext.loadFailed ? 'disabled' : ''}>${ext.enabled ? '停用' : '启用'}</button>
+        ${uninstallBtn}
+        <button type="button" class="small" data-ext-cap-ops="1">前往运维表</button>
+      </div>
+    </div>
+    ${bodyControls}`;
+
+  pageEl.querySelector('[data-ext-cap-hide]')?.addEventListener('click', (ev) => {
+    const btn = ev.currentTarget;
+    window.setPluginCapsuleHidden(btn.dataset.extCapHide, btn.dataset.nextHidden === '1');
+  });
+  pageEl.querySelector('[data-ext-cap-toggle]')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    const enabled = btn.dataset.extNext === '1';
+    btn.disabled = true;
+    try {
+      const r = await api('/api/extensions/toggle', 'POST', { id: btn.dataset.extCapToggle, enabled });
+      if (r?.ok) {
+        extGuideCache.delete(clean);
+        renderExtensionsTable(r);
+        if (typeof window.refreshExtensionMarket === 'function') void window.refreshExtensionMarket();
+        showConsoleToast(`扩展 ${clean} 已${enabled ? '启用' : '停用'}`);
+      } else {
+        uiAlert('❌ ' + (r?.error || '操作失败'));
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  pageEl.querySelector('[data-ext-cap-remove]')?.addEventListener('click', async (ev) => {
+    if (typeof window.uninstallMarketExtension === 'function') {
+      await window.uninstallMarketExtension(ev.currentTarget.dataset.extCapRemove);
+    }
+  });
+  pageEl.querySelector('[data-ext-cap-ops]')?.addEventListener('click', () => {
+    window.openExtensionSettingsInOps?.(clean);
+  });
+
+  bindExtensionDetailControls(pageEl, {
+    onAfterAction: async () => {
+      if (ext.hasSetupGuide) await fetchExtensionSetupGuide(ext.id, { force: true });
+    },
+  });
+  const guideSlot = pageEl.querySelector(`[data-ext-guide-slot="${CSS.escape(ext.id)}"]`);
+  if (guideSlot) {
+    bindSetupGuideEvents(guideSlot);
+  }
+  if (ext.hasSetupGuide && ext.enabled && !ext.loadFailed && (forceGuide || !guideState)) {
+    void fetchExtensionSetupGuide(ext.id, { force: forceGuide });
+  }
+};
+
+function renderExtensionsTable(data) {
+  window.syncInstalledExtensionsData?.(data);
+  const listEl = document.getElementById('extList');
+  const dirEl = document.getElementById('extDirHint');
+  if (dirEl && data?.stats?.extensionsDir) {
+    const sbTag = data.stats.sandboxed
+      ? ` · 🛡️ 无密钥子进程沙箱${data.stats.sandboxPid ? ` (PID ${data.stats.sandboxPid})` : '（按需唤醒）'}`
+      : '';
+    dirEl.textContent = `目录：${data.stats.extensionsDir}${sbTag}`;
+  }
+  if (!listEl) return;
+  const list = Array.isArray(data?.extensions) ? data.extensions : [];
+  if (!list.length) {
+    listEl.innerHTML = '<div class="meta">当前未加载活动扩展；可在数据目录 <code>extensions/</code> 中把 <code>_example-ping.example.mjs</code> 改名为 <code>ping.mjs</code> 测试热加载。</div>';
+    return;
+  }
+  const hiddenSet = readHiddenPluginIds();
+  let html = '<table><tr><th>扩展名 / ID</th><th>归属模块</th><th>版本</th><th>能力</th><th>状态</th><th>统计 / 错误</th><th>操作</th></tr>';
+  for (const ext of list) {
+    const caps = [
+      ...(ext.commands || []).map((c) => `<code>${esc(c)}</code>`),
+      ...(ext.hooks || []).map((h) => `<span class="pill b">${esc(h)}</span>`),
+      ...(ext.actions || []).length ? [`<span class="pill">${ext.actions.length} 动作</span>`] : [],
+      ...(ext.settings || []).length ? [`<span class="pill">${ext.settings.length} 配置项</span>`] : [],
+      ...(ext.hasSetupGuide ? ['<span class="pill g">交互引导</span>'] : []),
+    ].join(' ') || '<span class="meta">无</span>';
+    const isManualHidden = hiddenSet.has(ext.id);
+    const stateBadge = ext.loadFailed
+      ? '<span class="pill r">加载失败</span>'
+      : (ext.enabled
+          ? `<span class="pill g">已启用</span>${isManualHidden ? ' <span class="pill y">已隐藏</span>' : ''}`
+          : '<span class="pill y">已停用</span>');
+    const sourceBadge = ext.source === 'market'
+      ? '<span class="pill b" style="font-size:10.5px">商店</span>'
+      : '<span class="pill" style="font-size:10.5px">本地</span>';
+    const modBadge = `<span class="pill">${esc(ext.moduleLabel || '管理与运维')}</span>`;
+    const statLine = `命中 ${Number(ext.hitCount) || 0} · 异常 ${Number(ext.errorCount) || 0}`
+      + (ext.lastError ? `<div class="meta err">${esc(ext.lastError)}</div>` : '');
+    const expanded = extExpandedIds.has(ext.id);
+    const uninstallBtn = ext.source === 'market'
+      ? `<button type="button" class="small danger" data-ext-remove="${esc(ext.id)}">卸载</button>`
+      : '';
+    html += '<tr>'
+      + `<td><b>${esc(ext.name)}</b> <code style="font-size:11px">${esc(ext.id)}</code> ${sourceBadge}<div class="meta">${esc(ext.description || ext.fileName || '')}</div></td>`
+      + `<td>${modBadge}</td>`
+      + `<td>${esc(ext.version || '1.0.0')}</td>`
+      + `<td>${caps}</td>`
+      + `<td>${stateBadge}</td>`
+      + `<td class="meta">${statLine}</td>`
+      + `<td style="white-space:nowrap"><div class="row" style="gap:6px;flex-wrap:nowrap">`
+      + `<button type="button" class="small" data-ext-open-cap="${esc(ext.id)}" title="打开专属插件胶囊页">打开胶囊</button>`
+      + `<button type="button" class="small${expanded ? ' primary' : ''}" data-ext-expand="${esc(ext.id)}" ${ext.loadFailed ? 'disabled' : ''}>${expanded ? '收起' : '⚙️ 设置/调试'}</button>`
+      + `<button type="button" class="small" data-ext-hide="${esc(ext.id)}" data-next-hidden="${isManualHidden ? '0' : '1'}" title="${isManualHidden ? '恢复到所属模块显示' : '移入左侧“已隐藏插件”折叠栏'}">${isManualHidden ? '👁️ 显示' : '🙈 隐藏'}</button>`
+      + `<button type="button" class="small" data-ext-toggle="${esc(ext.id)}" data-ext-next="${ext.enabled ? '0' : '1'}" ${ext.loadFailed ? 'disabled' : ''}>${ext.enabled ? '停用' : '启用'}</button>`
+      + uninstallBtn
+      + `</div></td>`
+      + '</tr>';
+    if (expanded && !ext.loadFailed) {
+      html += renderExtensionDetailRow(ext);
+    }
+  }
+  listEl.innerHTML = html + '</table>';
+
+  listEl.querySelectorAll('[data-ext-open-cap]').forEach((btn) => btn.addEventListener('click', () => {
+    const id = btn.dataset.extOpenCap;
+    if (id && typeof setConsolePage === 'function') {
+      setConsolePage(`ext:${id}`, { focus: true });
+    }
+  }));
+
+  listEl.querySelectorAll('[data-ext-hide]').forEach((btn) => btn.addEventListener('click', () => {
+    window.setPluginCapsuleHidden(btn.dataset.extHide, btn.dataset.nextHidden === '1');
+  }));
+
+  listEl.querySelectorAll('[data-ext-expand]').forEach((btn) => btn.addEventListener('click', () => {
+    const id = btn.dataset.extExpand;
+    if (extExpandedIds.has(id)) extExpandedIds.delete(id);
+    else extExpandedIds.add(id);
+    renderExtensionsTable(data);
+  }));
+
+  listEl.querySelectorAll('[data-ext-toggle]').forEach((btn) => btn.addEventListener('click', async () => {
+    const id = btn.dataset.extToggle;
+    const enabled = btn.dataset.extNext === '1';
+    btn.disabled = true;
+    try {
+      const r = await api('/api/extensions/toggle', 'POST', { id, enabled });
+      if (r?.ok) {
+        extGuideCache.delete(id);
+        renderExtensionsTable(r);
+        if (typeof window.refreshExtensionMarket === 'function') void window.refreshExtensionMarket();
+        showConsoleToast(`扩展 ${id} 已${enabled ? '启用' : '停用'}`);
+      } else {
+        uiAlert('❌ ' + (r?.error || '操作失败'));
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  }));
+
+  listEl.querySelectorAll('[data-ext-remove]').forEach((btn) => btn.addEventListener('click', async () => {
+    const id = btn.dataset.extRemove;
+    if (!id) return;
+    if (typeof window.uninstallMarketExtension === 'function') {
+      await window.uninstallMarketExtension(id);
+    }
+  }));
+
+  bindExtensionDetailControls(listEl, {
+    onAfterAction: (id) => { extGuideCache.delete(id); },
+  });
+}
+
 async function refreshExtensionsPanel() {
-  if (!document.getElementById('extList')) return;
   try {
     const r = await api('/api/extensions');
     if (r?.ok) renderExtensionsTable(r);
-  } catch {}
+    return r;
+  } catch {
+    return null;
+  }
 }
+
+setTimeout(() => {
+  void refreshExtensionsPanel().then(() => {
+    const rawHash = typeof location === 'object' && location.hash ? location.hash.slice(1).trim() : '';
+    if (!rawHash || typeof setConsolePage !== 'function') return;
+    const isExtHash = rawHash.startsWith('ext:') || (window.__extCapsuleAliases && Object.hasOwn(window.__extCapsuleAliases, rawHash));
+    if (isExtHash && (!currentConsolePage || currentConsolePage === 'overview')) {
+      setConsolePage(rawHash, { updateHash: false });
+    }
+  });
+}, 350);
 
 window.openExtensionSettingsInOps = function openExtensionSettingsInOps(id) {
   if (id) extExpandedIds.add(id);

@@ -239,6 +239,21 @@ const consolePageAliases = {
 };
 function normalizeConsolePage(page) {
   const raw = String(page || '').trim();
+  if (raw.startsWith('ext:')) {
+    const extId = raw.slice(4).trim();
+    if (extId && window.__installedExtensionsMap instanceof Map && window.__installedExtensionsMap.has(extId)) {
+      return `ext:${extId}`;
+    }
+    return 'overview';
+  }
+  const extAliasMap = window.__extCapsuleAliases;
+  if (extAliasMap && Object.hasOwn(extAliasMap, raw)) {
+    const extView = String(extAliasMap[raw] || '');
+    const extId = extView.startsWith('ext:') ? extView.slice(4) : '';
+    if (extId && window.__installedExtensionsMap instanceof Map && window.__installedExtensionsMap.has(extId)) {
+      return `ext:${extId}`;
+    }
+  }
   const mapped = Object.hasOwn(consolePageAliases, raw) ? consolePageAliases[raw] : raw;
   return Object.hasOwn(consolePages, mapped) ? mapped : 'overview';
 }
@@ -305,8 +320,19 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     if (typeof closeMusicConfigPage === 'function') closeMusicConfigPage(false);
   }
   currentConsolePage = page;
+  const isExtPage = page.startsWith('ext:');
+  const activeExtId = isExtPage ? page.slice(4) : '';
+  const activeExt = isExtPage && window.__installedExtensionsMap instanceof Map
+    ? window.__installedExtensionsMap.get(activeExtId)
+    : null;
+  const extPageEl = document.getElementById('extCapsulePage');
+  if (extPageEl && isExtPage) {
+    extPageEl.dataset.page = page;
+  }
   ensurePageBootLoaded(page);
-  document.querySelectorAll('[data-page]').forEach(el => { el.hidden = el.dataset.page !== page; });
+  document.querySelectorAll('[data-page]').forEach(el => {
+    el.hidden = isExtPage ? el.id !== 'extCapsulePage' : el.dataset.page !== page;
+  });
   document.querySelectorAll('#mainNav [data-view]').forEach(button => {
     const selected = button.dataset.view === page;
     button.classList.toggle('active', selected);
@@ -314,10 +340,19 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     else button.removeAttribute('aria-current');
   });
   const bc = document.getElementById('breadcrumbPage');
-  if (bc) bc.textContent = consolePages[page][0];
-  document.getElementById('pageTitle').textContent = consolePages[page][0];
-  document.getElementById('pageDescription').textContent = consolePages[page][2];
-  document.title = consolePages[page][0] + ' · AGY哈基米控制台';
+  const pageTitleText = isExtPage
+    ? (activeExt?.capsuleLabel || activeExt?.name || activeExtId || '扩展插件')
+    : consolePages[page][0];
+  const pageDescText = isExtPage
+    ? (activeExt?.description || `扩展插件 ${activeExtId}`)
+    : consolePages[page][2];
+  if (bc) bc.textContent = pageTitleText;
+  document.getElementById('pageTitle').textContent = pageTitleText;
+  document.getElementById('pageDescription').textContent = pageDescText;
+  document.title = pageTitleText + ' · AGY哈基米控制台';
+  if (isExtPage && typeof window.renderExtensionCapsulePage === 'function') {
+    window.renderExtensionCapsulePage(activeExtId);
+  }
   if (typeof window.onConsolePageChangedForMarket === 'function') {
     window.onConsolePageChangedForMarket(page);
   }
@@ -447,7 +482,7 @@ document.querySelectorAll('[data-view]').forEach(button => {
 });
 window.addEventListener('hashchange', () => {
   const raw = location.hash.slice(1);
-  if (!raw || Object.hasOwn(consolePages, raw) || Object.hasOwn(consolePageAliases, raw)) {
+  if (!raw || Object.hasOwn(consolePages, raw) || Object.hasOwn(consolePageAliases, raw) || raw.startsWith('ext:') || (window.__extCapsuleAliases && Object.hasOwn(window.__extCapsuleAliases, raw))) {
     setConsolePage(raw, { updateHash: false });
   }
 });

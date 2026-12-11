@@ -456,3 +456,115 @@ export default { id: 'bad-proc', version: '1.0.0', actions: { x: () => execSync(
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('setupGuide + capsuleId/capsuleLabel + extensionDir + action timeoutMs work in sandbox and in-process', async () => {
+  for (const useSandbox of [true, false]) {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-guide-'));
+    const extDir = path.join(tmpDir, 'extensions');
+    const stateDir = path.join(tmpDir, 'state');
+    const pluginDir = path.join(extDir, 'guide-demo');
+    fs.mkdirSync(pluginDir, { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'README.md'), '# Guide Demo\n', 'utf8');
+    fs.writeFileSync(path.join(pluginDir, 'LICENSE'), 'MIT\n', 'utf8');
+    fs.writeFileSync(
+      path.join(pluginDir, 'extension.json'),
+      JSON.stringify({
+        id: 'guide-demo',
+        name: '引导演示插件',
+        version: '1.0.0',
+        description: '演示 capsuleLabel 与 setupGuide',
+        module: 'daily',
+        capsuleId: 'guide-demo',
+        capsuleLabel: '引导胶囊',
+        author: 'Test',
+        license: 'MIT',
+        api: 1,
+        capabilities: [],
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(pluginDir, 'index.mjs'),
+      `export default {
+  id: 'guide-demo',
+  name: '引导演示插件',
+  version: '1.0.0',
+  module: 'daily',
+  capsuleId: 'guide-demo',
+  capsuleLabel: '引导胶囊',
+  settings: [{ key: 'tag', label: 'Tag', type: 'text', default: 'init' }],
+  setupGuide({ config, extensionDir }) {
+    return {
+      title: '演示引导',
+      summary: 'tag=' + (config?.tag || ''),
+      notice: '注意核对授权',
+      checks: [{ id: 'dir', label: '插件目录', status: 'ok', detail: extensionDir || '' }],
+      steps: [
+        { title: '安全链接', detail: '仅允许 https', url: 'https://example.com/docs', urlLabel: '官网' },
+        { title: '拦截 XSS 链接', detail: '非法协议会被过滤', url: 'javascript:alert(1)', urlLabel: '恶意' },
+      ],
+      links: [
+        { label: '有效链接', url: 'https://example.com/ok', license: 'MIT' },
+        { label: '无效协议', url: 'file:///etc/passwd', license: 'BAD' },
+      ],
+    };
+  },
+  actions: {
+    inspectDir: {
+      label: '检查目录',
+      timeoutMs: 45000,
+      run: async ({ extensionDir }) => ({ ok: true, dir: extensionDir || '' }),
+    },
+  },
+};
+`,
+      'utf8',
+    );
+
+    const mgr = createExtensionManager({
+      extensionsDir: extDir,
+      stateDir,
+      sandbox: useSandbox,
+    });
+    try {
+      await mgr.init();
+      const listed = mgr.list();
+      const item = listed.find((x) => x.id === 'guide-demo');
+      assert.ok(item);
+      assert.equal(item.capsuleId, 'guide-demo');
+      assert.equal(item.capsuleLabel, '引导胶囊');
+      assert.equal(item.hasSetupGuide, true);
+      assert.equal(item.actions[0].timeoutMs, 45000);
+
+      const guideRes = await mgr.getSetupGuide('guide-demo');
+      assert.equal(guideRes.ok, true);
+      assert.equal(guideRes.hasSetupGuide, true);
+      assert.equal(guideRes.guide.summary, 'tag=init');
+      assert.equal(guideRes.guide.checks[0].detail, pluginDir);
+      assert.equal(guideRes.guide.steps[0].url, 'https://example.com/docs');
+      assert.equal(guideRes.guide.steps[1].url, '');
+      assert.equal(guideRes.guide.links.length, 1);
+      assert.equal(guideRes.guide.links[0].label, '有效链接');
+
+      const actRes = await mgr.runAction('guide-demo', 'inspectDir');
+      assert.equal(actRes.ok, true);
+      assert.equal(actRes.result.dir, pluginDir);
+
+      const router = createExtensionsAndStickersRoutes({ extensionManager: mgr });
+      let status = 200;
+      let payload = null;
+      await router(
+        { method: 'GET', headers: {} },
+        {},
+        new URL('http://127.0.0.1:3120/api/extensions/setup-guide?id=guide-demo'),
+        { readBody: async () => ({}), sendJson: (p, code = 200) => { payload = p; status = code; } },
+      );
+      assert.equal(status, 200);
+      assert.equal(payload.ok, true);
+      assert.equal(payload.guide.title, '演示引导');
+    } finally {
+      mgr.close?.();
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
+    }
+  }
+});

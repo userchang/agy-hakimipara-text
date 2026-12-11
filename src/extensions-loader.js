@@ -151,15 +151,83 @@ function normalizeActionDefs(rawActions) {
     if (typeof rawSpec === 'function') {
       out[id] = { id, label: id, description: '', run: rawSpec };
     } else if (isPlainObject(rawSpec) && typeof rawSpec.run === 'function') {
+      const rawTimeout = Number(rawSpec.timeoutMs);
+      const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0
+        ? Math.max(3000, Math.min(180_000, Math.round(rawTimeout)))
+        : undefined;
       out[id] = {
         id,
         label: String(rawSpec.label || id).trim().slice(0, 48),
         description: String(rawSpec.description || '').trim().slice(0, 160),
+        ...(timeoutMs ? { timeoutMs } : {}),
         run: rawSpec.run,
       };
     }
   }
   return out;
+}
+
+function sanitizeHttpUrl(rawUrl) {
+  const s = String(rawUrl || '').trim().slice(0, 500);
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    if (u.protocol === 'http:' || u.protocol === 'https:') return u.toString();
+  } catch {}
+  return '';
+}
+
+function sanitizeSetupGuide(rawGuide) {
+  if (!isPlainObject(rawGuide)) return null;
+  const VALID_STATUSES = new Set(['ok', 'warn', 'missing', 'info']);
+  const checks = Array.isArray(rawGuide.checks)
+    ? rawGuide.checks.slice(0, 30).map((c) => {
+        if (!isPlainObject(c)) return null;
+        const statusRaw = String(c.status || 'info').trim().toLowerCase();
+        return {
+          id: String(c.id || '').trim().slice(0, 48),
+          label: String(c.label || '').trim().slice(0, 80),
+          status: VALID_STATUSES.has(statusRaw) ? statusRaw : 'info',
+          detail: String(c.detail || '').trim().slice(0, 400),
+          actionId: String(c.actionId || '').trim().slice(0, 48),
+          actionLabel: String(c.actionLabel || '').trim().slice(0, 48),
+        };
+      }).filter((c) => c && c.label)
+    : [];
+  const steps = Array.isArray(rawGuide.steps)
+    ? rawGuide.steps.slice(0, 20).map((st) => {
+        if (!isPlainObject(st)) return null;
+        return {
+          title: String(st.title || '').trim().slice(0, 100),
+          detail: String(st.detail || '').trim().slice(0, 500),
+          command: String(st.command || '').trim().slice(0, 400),
+          actionId: String(st.actionId || '').trim().slice(0, 48),
+          actionLabel: String(st.actionLabel || '').trim().slice(0, 60),
+          url: sanitizeHttpUrl(st.url),
+          urlLabel: String(st.urlLabel || '').trim().slice(0, 60),
+        };
+      }).filter((st) => st && (st.title || st.detail))
+    : [];
+  const links = Array.isArray(rawGuide.links)
+    ? rawGuide.links.slice(0, 20).map((lk) => {
+        if (!isPlainObject(lk)) return null;
+        const url = sanitizeHttpUrl(lk.url);
+        if (!url) return null;
+        return {
+          label: String(lk.label || url).trim().slice(0, 80),
+          url,
+          license: String(lk.license || '').trim().slice(0, 40),
+        };
+      }).filter(Boolean)
+    : [];
+  return {
+    title: String(rawGuide.title || '环境初始化与使用引导').trim().slice(0, 120),
+    summary: String(rawGuide.summary || '').trim().slice(0, 500),
+    notice: String(rawGuide.notice || '').trim().slice(0, 600),
+    checks,
+    steps,
+    links,
+  };
 }
 
 function readJsonFileSafe(filePath) {
@@ -286,7 +354,10 @@ function normalizeExtensionDef(rawMod, fileName, manifest = null) {
   }
 
   const actions = normalizeActionDefs(def.actions);
+  const setupGuide = typeof def.setupGuide === 'function' ? def.setupGuide : null;
   const modNorm = normalizeExtensionModule(def.module ?? manifest?.module);
+  const capsuleId = String(def.capsuleId || manifest?.capsuleId || '').trim().slice(0, 64);
+  const capsuleLabel = String(def.capsuleLabel || manifest?.capsuleLabel || '').trim().slice(0, 40);
   const capabilities = normalizeCapabilities(
     Array.isArray(manifest?.capabilities) ? manifest.capabilities : def.capabilities,
   );
@@ -304,6 +375,8 @@ function normalizeExtensionDef(rawMod, fileName, manifest = null) {
     api: Number(manifest?.api ?? def.api ?? 1) || 1,
     module: modNorm.module,
     moduleLabel: modNorm.moduleLabel,
+    capsuleId,
+    capsuleLabel,
     tags,
     capabilities,
     commands,
@@ -311,6 +384,8 @@ function normalizeExtensionDef(rawMod, fileName, manifest = null) {
     settings,
     defaultConfig,
     actions,
+    setupGuide,
+    hasSetupGuide: Boolean(setupGuide),
     onConfigChange,
   };
 }
@@ -539,6 +614,8 @@ export function createExtensionManager({
           api: m.api || prev?.api || 1,
           module: modNorm.module,
           moduleLabel: modNorm.moduleLabel,
+          capsuleId: String(m.capsuleId || prev?.capsuleId || '').trim().slice(0, 64),
+          capsuleLabel: String(m.capsuleLabel || prev?.capsuleLabel || '').trim().slice(0, 40),
           tags: Array.isArray(m.tags) ? m.tags : (prev?.tags || []),
           capabilities: caps,
           source: m.source || prev?.source || 'local',
@@ -552,6 +629,7 @@ export function createExtensionManager({
           settings: prev?.settings || [],
           defaultConfig: prev?.defaultConfig || {},
           actions: {},
+          hasSetupGuide: false,
           hasOnConfigChange: false,
           skippedDisabled: true,
           loadedAt: Date.now(),
@@ -577,6 +655,8 @@ export function createExtensionManager({
           api: m.api || 1,
           module: modNorm.module,
           moduleLabel: modNorm.moduleLabel,
+          capsuleId: String(m.capsuleId || '').trim().slice(0, 64),
+          capsuleLabel: String(m.capsuleLabel || '').trim().slice(0, 40),
           tags: Array.isArray(m.tags) ? m.tags : [],
           capabilities: caps,
           source: m.source || 'local',
@@ -590,6 +670,7 @@ export function createExtensionManager({
           settings: [],
           defaultConfig: {},
           actions: {},
+          hasSetupGuide: false,
           hasOnConfigChange: false,
           skippedDisabled: false,
           loadedAt: Date.now(),
@@ -612,7 +693,14 @@ export function createExtensionManager({
       }
       const actionMap = {};
       for (const act of m.actions || []) {
-        if (act?.id) actionMap[act.id] = { id: act.id, label: act.label || act.id, description: act.description || '' };
+        if (act?.id) {
+          actionMap[act.id] = {
+            id: act.id,
+            label: act.label || act.id,
+            description: act.description || '',
+            ...(act.timeoutMs ? { timeoutMs: act.timeoutMs } : {}),
+          };
+        }
       }
       nextMap.set(m.id, {
         id: m.id,
@@ -625,6 +713,8 @@ export function createExtensionManager({
         api: m.api || 1,
         module: modNorm.module,
         moduleLabel: modNorm.moduleLabel,
+        capsuleId: String(m.capsuleId || '').trim().slice(0, 64),
+        capsuleLabel: String(m.capsuleLabel || '').trim().slice(0, 40),
         tags: Array.isArray(m.tags) ? m.tags : [],
         capabilities: caps,
         source: m.source || 'local',
@@ -638,6 +728,7 @@ export function createExtensionManager({
         settings: Array.isArray(m.settings) ? m.settings : [],
         defaultConfig: isPlainObject(m.defaultConfig) ? m.defaultConfig : {},
         actions: isDisabled ? {} : actionMap,
+        hasSetupGuide: isDisabled ? false : Boolean(m.hasSetupGuide),
         hasOnConfigChange: isDisabled ? false : Boolean(m.hasOnConfigChange),
         skippedDisabled: false,
         loadedAt: Date.now(),
@@ -694,6 +785,8 @@ export function createExtensionManager({
             api: Number(manifest?.api ?? 1) || 1,
             module: modNorm.module,
             moduleLabel: modNorm.moduleLabel,
+            capsuleId: String(manifest?.capsuleId || prev?.capsuleId || '').trim().slice(0, 64),
+            capsuleLabel: String(manifest?.capsuleLabel || prev?.capsuleLabel || '').trim().slice(0, 40),
             tags: Array.isArray(manifest?.tags) ? manifest.tags : [],
             capabilities: normalizeCapabilities(manifest?.capabilities),
             source: marketSource ? 'market' : 'local',
@@ -707,6 +800,8 @@ export function createExtensionManager({
             settings: prev?.settings || [],
             defaultConfig: prev?.defaultConfig || {},
             actions: {},
+            setupGuide: null,
+            hasSetupGuide: false,
             onConfigChange: null,
             skippedDisabled: true,
             loadedAt: Date.now(),
@@ -733,6 +828,8 @@ export function createExtensionManager({
             commands: isDisabled ? {} : norm.commands,
             hooks: isDisabled ? {} : norm.hooks,
             actions: isDisabled ? {} : norm.actions,
+            setupGuide: isDisabled ? null : norm.setupGuide,
+            hasSetupGuide: isDisabled ? false : Boolean(norm.setupGuide),
             onConfigChange: isDisabled ? null : norm.onConfigChange,
             skippedDisabled: false,
             source: marketSource ? 'market' : 'local',
@@ -763,6 +860,8 @@ export function createExtensionManager({
             api: Number(manifest?.api ?? 1) || 1,
             module: modNorm.module,
             moduleLabel: modNorm.moduleLabel,
+            capsuleId: String(manifest?.capsuleId || '').trim().slice(0, 64),
+            capsuleLabel: String(manifest?.capsuleLabel || '').trim().slice(0, 40),
             tags: Array.isArray(manifest?.tags) ? manifest.tags : [],
             capabilities: normalizeCapabilities(manifest?.capabilities),
             source: marketSource ? 'market' : 'local',
@@ -776,6 +875,8 @@ export function createExtensionManager({
             settings: [],
             defaultConfig: {},
             actions: {},
+            setupGuide: null,
+            hasSetupGuide: false,
             onConfigChange: null,
             skippedDisabled: false,
             loadedAt: Date.now(),
@@ -809,6 +910,8 @@ export function createExtensionManager({
           api: 1,
           module: modNorm.module,
           moduleLabel: modNorm.moduleLabel,
+          capsuleId: prev?.capsuleId || '',
+          capsuleLabel: prev?.capsuleLabel || '',
           tags: [],
           capabilities: [],
           source: 'local',
@@ -821,6 +924,8 @@ export function createExtensionManager({
           settings: prev?.settings || [],
           defaultConfig: prev?.defaultConfig || {},
           actions: {},
+          setupGuide: null,
+          hasSetupGuide: false,
           onConfigChange: null,
           skippedDisabled: true,
           loadedAt: Date.now(),
@@ -849,6 +954,8 @@ export function createExtensionManager({
           commands: isDisabled ? {} : norm.commands,
           hooks: isDisabled ? {} : norm.hooks,
           actions: isDisabled ? {} : norm.actions,
+          setupGuide: isDisabled ? null : norm.setupGuide,
+          hasSetupGuide: isDisabled ? false : Boolean(norm.setupGuide),
           onConfigChange: isDisabled ? null : norm.onConfigChange,
           skippedDisabled: false,
           source: 'local',
@@ -879,6 +986,8 @@ export function createExtensionManager({
           api: 1,
           module: modNorm.module,
           moduleLabel: modNorm.moduleLabel,
+          capsuleId: '',
+          capsuleLabel: '',
           tags: [],
           capabilities: [],
           source: 'local',
@@ -891,6 +1000,8 @@ export function createExtensionManager({
           settings: [],
           defaultConfig: {},
           actions: {},
+          setupGuide: null,
+          hasSetupGuide: false,
           onConfigChange: null,
           skippedDisabled: false,
           loadedAt: Date.now(),
@@ -915,6 +1026,8 @@ export function createExtensionManager({
         name: rec.name,
         version: rec.version,
         description: rec.description,
+        capsuleId: rec.capsuleId || '',
+        capsuleLabel: rec.capsuleLabel || '',
         settings: rec.settings,
         defaultConfig: rec.defaultConfig,
         errorCount: rec.errorCount || 0,
@@ -995,6 +1108,8 @@ export function createExtensionManager({
       homepage: r.homepage || '',
       module: r.module || 'ops',
       moduleLabel: r.moduleLabel || '管理与运维',
+      capsuleId: r.capsuleId || '',
+      capsuleLabel: r.capsuleLabel || '',
       tags: Array.isArray(r.tags) ? r.tags : [],
       capabilities: Array.isArray(r.capabilities) ? r.capabilities : [],
       api: Number(r.api ?? 1) || 1,
@@ -1005,6 +1120,7 @@ export function createExtensionManager({
       enabled: !disabledIds.has(r.id) && !r.loadFailed,
       loadFailed: Boolean(r.loadFailed),
       sandboxed: useSandbox,
+      hasSetupGuide: Boolean(r.hasSetupGuide),
       commands: Object.keys(r.commands || {}),
       hooks: Object.keys(r.hooks || {}),
       settings: Array.isArray(r.settings) ? r.settings : [],
@@ -1015,6 +1131,7 @@ export function createExtensionManager({
         id: a.id,
         label: a.label,
         description: a.description,
+        ...(a.timeoutMs ? { timeoutMs: a.timeoutMs } : {}),
       })),
       errorCount: r.errorCount || 0,
       lastError: r.lastError || '',
@@ -1063,6 +1180,8 @@ export function createExtensionManager({
       version: '1.0.0',
       description: cleanDesc,
       module: modNorm.module,
+      capsuleId: cleanId,
+      capsuleLabel: cleanName,
       tags: [modNorm.moduleLabel],
       author: cleanAuthor,
       license: 'MIT',
@@ -1081,6 +1200,8 @@ export default {
   version: '1.0.0',
   description: ${JSON.stringify(cleanDesc)},
   module: ${JSON.stringify(modNorm.module)},
+  capsuleId: ${JSON.stringify(cleanId)},
+  capsuleLabel: ${JSON.stringify(cleanName)},
   settings: [
     { key: 'prefix', label: '回复前缀', type: 'text', default: '[${cleanName}]', description: '命令回复前缀文本' },
   ],
@@ -1257,13 +1378,14 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
     }
     const startedAt = Date.now();
     const cfg = getConfig(clean, { maskSecrets: false });
+    const actionBudget = Math.max(3000, Math.min(180_000, Number(action.timeoutMs) || ACTION_TIMEOUT_MS));
 
     if (useSandbox) {
       try {
         const res = await sandboxHost.runAction(clean, actKey, {
           config: cfg,
           payload: isPlainObject(payload) ? payload : {},
-          timeoutMs: ACTION_TIMEOUT_MS,
+          timeoutMs: actionBudget,
         });
         if (!res?.ok) {
           const msg = String(res?.error || '调试动作执行失败').slice(0, 200);
@@ -1306,8 +1428,8 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
 
     try {
       const result = await withTimeout(
-        action.run({ config: cfg, payload: isPlainObject(payload) ? payload : {}, log }),
-        ACTION_TIMEOUT_MS,
+        action.run({ config: cfg, payload: isPlainObject(payload) ? payload : {}, extensionDir: rec.dirPath || '', log }),
+        actionBudget,
         `ext:${clean}:action:${actKey}`,
       );
       rec.hitCount = (rec.hitCount || 0) + 1;
@@ -1330,6 +1452,64 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
         action: actKey,
         error: msg,
         elapsedMs: Date.now() - startedAt,
+      };
+    }
+  }
+
+  async function getSetupGuide(id) {
+    await reloadChain;
+    const clean = String(id || '').trim();
+    const rec = registry.get(clean);
+    if (!rec) return { ok: false, status: 404, error: '扩展不存在' };
+    if (disabledIds.has(clean) || !rec.enabled) {
+      return { ok: false, status: 403, error: '扩展已停用，请先启用后再查看安装引导' };
+    }
+    if (rec.loadFailed) {
+      return { ok: false, status: 400, error: '扩展加载失败，无法获取安装引导' };
+    }
+    if (!rec.hasSetupGuide) {
+      return { ok: true, id: clean, hasSetupGuide: false, guide: null };
+    }
+    const cfg = getConfig(clean, { maskSecrets: false });
+    if (useSandbox) {
+      try {
+        const res = await sandboxHost.getSetupGuide(clean, {
+          config: cfg,
+          timeoutMs: ACTION_TIMEOUT_MS,
+        });
+        if (!res?.ok) {
+          return {
+            ok: false,
+            status: res?.status || 500,
+            id: clean,
+            error: String(res?.error || '读取初始化引导失败').slice(0, 200),
+          };
+        }
+        const guide = sanitizeSetupGuide(res.guide);
+        return { ok: true, id: clean, hasSetupGuide: Boolean(guide), guide };
+      } catch (err) {
+        return {
+          ok: false,
+          status: 500,
+          id: clean,
+          error: String(err?.message || err).slice(0, 200),
+        };
+      }
+    }
+    try {
+      const rawGuide = await withTimeout(
+        rec.setupGuide({ config: cfg, extensionDir: rec.dirPath || '', log }),
+        ACTION_TIMEOUT_MS,
+        `ext:${clean}:setupGuide`,
+      );
+      const guide = sanitizeSetupGuide(rawGuide);
+      return { ok: true, id: clean, hasSetupGuide: Boolean(guide), guide };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 500,
+        id: clean,
+        error: String(err?.message || err).slice(0, 200),
       };
     }
   }
@@ -1623,6 +1803,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
     purgeState,
     createScaffold,
     runAction,
+    getSetupGuide,
     testCommand,
     runCommand,
     runHook,

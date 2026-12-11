@@ -278,6 +278,16 @@ export function createExtensionsAndStickersRoutes(ctx) {
         sendJson({ ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() }, res.ok ? 200 : (res.status || 400));
         return true;
       }
+      if (req.method === 'GET' && url.pathname === '/api/extensions/setup-guide') {
+        const id = String(url.searchParams.get('id') || '').trim();
+        if (!id) {
+          sendJson({ ok: false, error: '扩展 id 不能为空' }, 400);
+          return true;
+        }
+        const res = await extensionManager.getSetupGuide(id);
+        sendJson(res, res.ok ? 200 : (res.status || 400));
+        return true;
+      }
       if (req.method === 'POST' && url.pathname === '/api/extensions/test-command') {
         const body = await readBody();
         const id = String(body?.id ?? '').trim();

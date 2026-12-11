@@ -140,6 +140,16 @@
           <button data-view="reference" class="nav-item" style="display:none"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.1"/></svg></span>工具参考</button>
         </div>
       </div>
+      <div class="nav-hidden-plugins" id="navHiddenPluginsGroup" hidden>
+        <button type="button" class="nav-hidden-toggle" id="navHiddenPluginsToggle" aria-expanded="false" aria-controls="navHiddenPluginsList">
+          <span class="nav-hidden-title">已隐藏插件</span>
+          <span class="nav-hidden-right">
+            <span class="nav-label-count" id="navHiddenPluginsCount">0</span>
+            <svg class="nav-hidden-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+          </span>
+        </button>
+        <div class="nav-hidden-items" id="navHiddenPluginsList" hidden></div>
+      </div>
     </nav>
     <div class="sidebar-bottom service-monitor" id="sidebarServiceMonitor" role="status" aria-live="polite" title="点击前往运行总览">
       <div class="sm-head">
@@ -4487,6 +4497,7 @@
     </section>
       </div>
       <div class="overview-footnote" data-page="overview"><span id="accessSummary">正在读取访问范围…</span><button class="text-button" data-view="sessions">管理访问范围 →</button></div>
+      <section class="card ext-capsule-page" id="extCapsulePage" data-page="__ext__" hidden></section>
       <footer class="page-footer"><span>AGY哈基米控制台 <b id="footerVerBadge">v3.2</b> · 作者：Bilibili 陆嘉静 · <button type="button" class="text-button" id="footerFeedbackBtn" style="padding:0;font-size:inherit">交流反馈 QQ 群：1139415109</button></span><span id="lastUpdated">等待首次同步</span></footer>
     </main>
   </div>

@@ -12,6 +12,7 @@
   var STORAGE_ORDER_KEY = 'agy-hakimipara-sidebar-order';
   var STORAGE_EXPANDED_KEY = 'agy-hakimipara-sidebar-expanded';
   var STORAGE_DRAWER_MOD_KEY = 'agy-hakimipara-sidebar-drawer-module';
+  var STORAGE_HIDDEN_COLLAPSED_KEY = 'agy-hakimipara-hidden-plugins-collapsed';
   var LONG_PRESS_MS = 320;
   var MOVE_CANCEL_PX = 8;
 
@@ -39,6 +40,7 @@
     orderByModule: readJsonStorage(STORAGE_ORDER_KEY, {}),
     expandedByModule: readJsonStorage(STORAGE_EXPANDED_KEY, {}),
     activeDrawerModule: logic.normalizeModuleId(readStorage(STORAGE_DRAWER_MOD_KEY) || 'daily'),
+    hiddenPluginsCollapsed: readStorage(STORAGE_HIDDEN_COLLAPSED_KEY) !== '0',
     activeView: '',
     dynamicViewToModule: {},
     suppressNextClickUntil: 0,
@@ -51,6 +53,10 @@
   var drawerHeaderEl = document.getElementById('sidebarDrawerHeader');
   var drawerTitleEl = document.getElementById('sidebarDrawerTitle');
   var drawerCountEl = document.getElementById('sidebarDrawerCount');
+  var hiddenGroupEl = document.getElementById('navHiddenPluginsGroup');
+  var hiddenToggleEl = document.getElementById('navHiddenPluginsToggle');
+  var hiddenListEl = document.getElementById('navHiddenPluginsList');
+  var hiddenCountEl = document.getElementById('navHiddenPluginsCount');
   if (!sidebarEl || !navEl) return;
 
   function getCapsuleId(btn) {
@@ -91,6 +97,7 @@
   function persistState() {
     writeStorage(STORAGE_MODE_KEY, state.mode);
     writeStorage(STORAGE_DRAWER_MOD_KEY, state.activeDrawerModule);
+    writeStorage(STORAGE_HIDDEN_COLLAPSED_KEY, state.hiddenPluginsCollapsed ? '1' : '0');
     try { writeStorage(STORAGE_ORDER_KEY, JSON.stringify(state.orderByModule)); } catch (_) {}
     try { writeStorage(STORAGE_EXPANDED_KEY, JSON.stringify(state.expandedByModule)); } catch (_) {}
   }
@@ -281,6 +288,45 @@
     });
 
     syncDrawerBar();
+    renderHiddenPluginsSection();
+  }
+
+  function renderHiddenPluginsSection() {
+    if (!hiddenGroupEl || !hiddenListEl) return;
+    var items = Array.from(hiddenListEl.querySelectorAll('.nav-item[data-plugin-capsule="1"]'));
+    var hasActiveHidden = false;
+    items.forEach(function (btn) {
+      var selected = Boolean(state.activeView && btn.dataset.view === state.activeView);
+      btn.classList.toggle('active', selected);
+      if (selected) {
+        btn.setAttribute('aria-current', 'page');
+        hasActiveHidden = true;
+      } else {
+        btn.removeAttribute('aria-current');
+      }
+    });
+    if (hasActiveHidden && state.hiddenPluginsCollapsed) {
+      state.hiddenPluginsCollapsed = false;
+    }
+    var vis = logic.computeHiddenSectionState(items.length, state.hiddenPluginsCollapsed, hasActiveHidden);
+    hiddenGroupEl.hidden = !vis.showSection;
+    if (hiddenCountEl) {
+      hiddenCountEl.textContent = String(vis.count);
+    }
+    if (!vis.showSection) {
+      hiddenListEl.hidden = true;
+      if (hiddenToggleEl) {
+        hiddenToggleEl.setAttribute('aria-expanded', 'false');
+        hiddenToggleEl.classList.remove('is-expanded');
+      }
+      return;
+    }
+    hiddenListEl.hidden = vis.isCollapsed;
+    if (hiddenToggleEl) {
+      var expanded = !vis.isCollapsed;
+      hiddenToggleEl.setAttribute('aria-expanded', String(expanded));
+      hiddenToggleEl.classList.toggle('is-expanded', expanded);
+    }
   }
 
   function setSidebarMode(nextMode, opts) {
@@ -978,10 +1024,105 @@
     });
     if (relevant) renderSidebar();
   });
-  getModuleGroups().forEach(function (g) {
-    var listEl = getGroupListEl(g);
-    if (listEl) navObserver.observe(listEl, { childList: true });
-  });
+  function observeAllModuleLists() {
+    getModuleGroups().forEach(function (g) {
+      var listEl = getGroupListEl(g);
+      if (listEl) navObserver.observe(listEl, { childList: true });
+    });
+  }
+  observeAllModuleLists();
+
+  if (hiddenToggleEl) {
+    hiddenToggleEl.addEventListener('click', function () {
+      state.hiddenPluginsCollapsed = !Boolean(state.hiddenPluginsCollapsed);
+      persistState();
+      renderHiddenPluginsSection();
+    });
+  }
+
+  function createPluginCapsuleButton(ext, opts) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'nav-item';
+    var viewId = 'ext:' + ext.id;
+    var labelText = String(ext.capsuleLabel || ext.name || ext.id).trim();
+    btn.dataset.view = viewId;
+    btn.dataset.capsuleId = ext.id;
+    btn.dataset.pluginCapsule = '1';
+    btn.dataset.extId = ext.id;
+    btn.dataset.extModule = ext.module;
+    btn.title = ext.description ? (labelText + ' — ' + ext.description) : labelText;
+
+    var ico = document.createElement('span');
+    ico.className = 'nav-icon';
+    ico.setAttribute('aria-hidden', 'true');
+    ico.innerHTML =
+      '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' +
+      '<path d="M19.4 13a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H16a1 1 0 0 1-1-1V7a2 2 0 0 0-2-2h-2a1 1 0 0 1-1-1V3.78a1.65 1.65 0 0 0-3 0V4a1 1 0 0 1-1 1H4a2 2 0 0 0-2 2v2a1 1 0 0 1 1 1h.22a1.65 1.65 0 0 0 0 3H3a1 1 0 0 1-1 1v2a2 2 0 0 0 2 2h2a1 1 0 0 1 1 1v.22a1.65 1.65 0 0 0 3 0V20a1 1 0 0 1 1-1h2a2 2 0 0 0 2-2v-2a1 1 0 0 1 1-1h1.22a1.65 1.65 0 0 0 1.18-.5z"/>' +
+      '</svg>';
+    btn.appendChild(ico);
+
+    var textSpan = document.createElement('span');
+    textSpan.className = 'nav-plugin-label';
+    textSpan.textContent = labelText;
+    btn.appendChild(textSpan);
+
+    var badgeText = '';
+    if (ext.loadFailed) badgeText = '异常';
+    else if (ext.enabled === false) badgeText = '停用';
+    else if (opts && opts.inHiddenSection) badgeText = '隐藏';
+    if (badgeText) {
+      var note = document.createElement('span');
+      note.className = 'nav-note';
+      note.textContent = badgeText;
+      btn.appendChild(note);
+    }
+
+    if (state.activeView && state.activeView === viewId) {
+      btn.classList.add('active');
+      btn.setAttribute('aria-current', 'page');
+    }
+
+    btn.addEventListener('click', function () {
+      if (typeof window.setConsolePage === 'function') {
+        window.setConsolePage(viewId, { focus: true });
+      }
+    });
+    return btn;
+  }
+
+  window.syncSidebarPluginCapsules = function syncSidebarPluginCapsules(extensionsList, hiddenIds) {
+    navObserver.disconnect();
+    try {
+      navEl.querySelectorAll('.nav-item[data-plugin-capsule="1"]').forEach(function (el) {
+        if (el.parentNode) el.parentNode.removeChild(el);
+      });
+      Object.keys(state.dynamicViewToModule).forEach(function (k) {
+        if (k.startsWith('ext:')) delete state.dynamicViewToModule[k];
+      });
+
+      var parted = logic.partitionPluginCapsules(extensionsList, hiddenIds);
+      Object.keys(parted.visibleByModule).forEach(function (modId) {
+        var groupEl = getGroupById(modId);
+        var listEl = getGroupListEl(groupEl);
+        if (!listEl) return;
+        parted.visibleByModule[modId].forEach(function (ext) {
+          state.dynamicViewToModule['ext:' + ext.id] = modId;
+          listEl.appendChild(createPluginCapsuleButton(ext, { inHiddenSection: false }));
+        });
+      });
+
+      if (hiddenListEl) {
+        parted.hiddenList.forEach(function (ext) {
+          state.dynamicViewToModule['ext:' + ext.id] = ext.module;
+          hiddenListEl.appendChild(createPluginCapsuleButton(ext, { inHiddenSection: true }));
+        });
+      }
+    } finally {
+      observeAllModuleLists();
+    }
+    renderSidebar();
+  };
 
   // Public hooks for router.js and future plugin market extensions
   window.onConsolePageChangedForSidebar = function onConsolePageChangedForSidebar(page) {

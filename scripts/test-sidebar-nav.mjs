@@ -140,4 +140,48 @@ test('computeRubberBandOffset and computeDragTiltDeg stay smoothly bounded', () 
   assert.ok(negTilt < -1.2 && negTilt >= -1.75);
 });
 
+test('partitionPluginCapsules routes active plugins to modules, unknown to ops, and disabled/hidden to hiddenList', () => {
+  const plugins = [
+    { id: 'fluidsynth-composer', name: 'FluidSynth', capsuleLabel: 'AI 编曲工坊', module: 'daily', enabled: true },
+    { id: 'meme-radar', name: '接梗雷达', module: 'behavior', enabled: true },
+    { id: 'hidden-ok', name: '手动隐藏插件', module: 'channels', enabled: true },
+    { id: 'stopped-ext', name: '已停用插件', module: 'daily', enabled: false },
+    { id: 'unknown-mod', name: '未知分类', module: 'weird-module', enabled: true },
+    { id: 'broken-ext', name: '加载失败', module: 'ops', enabled: false, loadFailed: true },
+  ];
+  const parted = logic.partitionPluginCapsules(plugins, ['hidden-ok']);
+  assert.deepEqual(parted.visibleByModule.daily.map((x) => x.id), ['fluidsynth-composer']);
+  assert.deepEqual(parted.visibleByModule.behavior.map((x) => x.id), ['meme-radar']);
+  assert.deepEqual(parted.visibleByModule.channels.map((x) => x.id), []);
+  assert.deepEqual(parted.visibleByModule.ops.map((x) => x.id), ['unknown-mod']);
+  assert.deepEqual(parted.hiddenList.map((x) => [x.id, x.hiddenReason]), [
+    ['hidden-ok', 'hidden'],
+    ['stopped-ext', 'disabled'],
+    ['broken-ext', 'failed'],
+  ]);
+});
+
+test('computeHiddenSectionState hides bar completely when empty and supports collapsible toggle', () => {
+  assert.deepEqual(logic.computeHiddenSectionState(0, false, false), {
+    showSection: false,
+    isCollapsed: true,
+    count: 0,
+  });
+  assert.deepEqual(logic.computeHiddenSectionState(2, true, false), {
+    showSection: true,
+    isCollapsed: true,
+    count: 2,
+  });
+  assert.deepEqual(logic.computeHiddenSectionState(2, false, false), {
+    showSection: true,
+    isCollapsed: false,
+    count: 2,
+  });
+  assert.deepEqual(logic.computeHiddenSectionState(2, true, true), {
+    showSection: true,
+    isCollapsed: false,
+    count: 2,
+  });
+});
+
 

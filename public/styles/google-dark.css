@@ -1577,4 +1577,18 @@
   html:root.theme-switching[data-theme] input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after {
     transition: none !important;
   }
+  html[data-theme][data-theme-variant^="google-"] .sidebar .nav-hidden-plugins {
+    border-top-color: var(--m3-divider);
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar button.nav-hidden-toggle {
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    color: var(--muted-soft);
+  }
+  html[data-theme][data-theme-variant^="google-"] .sidebar button.nav-hidden-toggle:hover {
+    background: var(--m3-state-hover);
+    border-color: transparent;
+    color: var(--text-strong);
+  }
 

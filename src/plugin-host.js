@@ -268,10 +268,15 @@ function normalizeActionDefs(rawActions) {
     if (typeof rawSpec === 'function') {
       out[id] = { id, label: id, description: '', run: rawSpec };
     } else if (isPlainObject(rawSpec) && typeof rawSpec.run === 'function') {
+      const rawTimeout = Number(rawSpec.timeoutMs);
+      const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0
+        ? Math.max(3000, Math.min(180000, Math.round(rawTimeout)))
+        : undefined;
       out[id] = {
         id,
         label: String(rawSpec.label || id).trim().slice(0, 48),
         description: String(rawSpec.description || '').trim().slice(0, 160),
+        ...(timeoutMs ? { timeoutMs } : {}),
         run: rawSpec.run,
       };
     }
@@ -346,7 +351,10 @@ function normalizeLoadedModule(rawMod, fileName, manifest = null) {
   }
 
   const actions = normalizeActionDefs(def.actions);
+  const setupGuide = typeof def.setupGuide === 'function' ? def.setupGuide : null;
   const rawModule = def.module ?? manifest?.module ?? '';
+  const capsuleId = String(def.capsuleId || manifest?.capsuleId || '').trim().slice(0, 64);
+  const capsuleLabel = String(def.capsuleLabel || manifest?.capsuleLabel || '').trim().slice(0, 40);
   const capabilities = Array.isArray(manifest?.capabilities)
     ? manifest.capabilities
     : (Array.isArray(def.capabilities) ? def.capabilities : []);
@@ -365,6 +373,8 @@ function normalizeLoadedModule(rawMod, fileName, manifest = null) {
     homepage: String(manifest?.homepage || def.homepage || '').trim().slice(0, 200),
     api: Number(manifest?.api ?? def.api ?? 1) || 1,
     module: String(rawModule || '').trim(),
+    capsuleId,
+    capsuleLabel,
     tags,
     capabilities,
     fileName,
@@ -373,6 +383,7 @@ function normalizeLoadedModule(rawMod, fileName, manifest = null) {
     settings,
     defaultConfig,
     actions,
+    setupGuide,
     onConfigChange,
   };
 }
@@ -414,6 +425,8 @@ async function loadFromDir(dirPath, disabledList = []) {
           homepage: String(manifest?.homepage || '').trim().slice(0, 200),
           api: Number(manifest?.api ?? 1) || 1,
           module: String(manifest?.module || '').trim(),
+          capsuleId: String(manifest?.capsuleId || '').trim().slice(0, 64),
+          capsuleLabel: String(manifest?.capsuleLabel || '').trim().slice(0, 40),
           tags: Array.isArray(manifest?.tags) ? manifest.tags : [],
           capabilities: Array.isArray(manifest?.capabilities) ? manifest.capabilities : [],
           source: marketSource ? 'market' : 'local',
@@ -428,6 +441,7 @@ async function loadFromDir(dirPath, disabledList = []) {
           settings: [],
           defaultConfig: {},
           actions: [],
+          hasSetupGuide: false,
           hasOnConfigChange: false,
           skippedDisabled: true,
           loadFailed: false,
@@ -452,6 +466,8 @@ async function loadFromDir(dirPath, disabledList = []) {
           homepage: norm.homepage,
           api: norm.api,
           module: norm.module,
+          capsuleId: norm.capsuleId,
+          capsuleLabel: norm.capsuleLabel,
           tags: norm.tags,
           capabilities: norm.capabilities,
           source: marketSource ? 'market' : 'local',
@@ -465,7 +481,13 @@ async function loadFromDir(dirPath, disabledList = []) {
           hooks: Object.keys(norm.hooks),
           settings: norm.settings,
           defaultConfig: norm.defaultConfig,
-          actions: Object.values(norm.actions).map((a) => ({ id: a.id, label: a.label, description: a.description })),
+          actions: Object.values(norm.actions).map((a) => ({
+            id: a.id,
+            label: a.label,
+            description: a.description,
+            ...(a.timeoutMs ? { timeoutMs: a.timeoutMs } : {}),
+          })),
+          hasSetupGuide: typeof norm.setupGuide === 'function',
           hasOnConfigChange: typeof norm.onConfigChange === 'function',
           skippedDisabled: false,
           loadFailed: false,
@@ -484,6 +506,8 @@ async function loadFromDir(dirPath, disabledList = []) {
           homepage: String(manifest?.homepage || '').trim().slice(0, 200),
           api: Number(manifest?.api ?? 1) || 1,
           module: String(manifest?.module || '').trim(),
+          capsuleId: String(manifest?.capsuleId || '').trim().slice(0, 64),
+          capsuleLabel: String(manifest?.capsuleLabel || '').trim().slice(0, 40),
           tags: Array.isArray(manifest?.tags) ? manifest.tags : [],
           capabilities: Array.isArray(manifest?.capabilities) ? manifest.capabilities : [],
           source: marketSource ? 'market' : 'local',
@@ -498,6 +522,7 @@ async function loadFromDir(dirPath, disabledList = []) {
           settings: [],
           defaultConfig: {},
           actions: [],
+          hasSetupGuide: false,
           hasOnConfigChange: false,
           skippedDisabled: false,
           loadFailed: true,
@@ -521,6 +546,8 @@ async function loadFromDir(dirPath, disabledList = []) {
         homepage: '',
         api: 1,
         module: '',
+        capsuleId: '',
+        capsuleLabel: '',
         tags: [],
         capabilities: [],
         source: 'local',
@@ -534,6 +561,7 @@ async function loadFromDir(dirPath, disabledList = []) {
         settings: [],
         defaultConfig: {},
         actions: [],
+        hasSetupGuide: false,
         hasOnConfigChange: false,
         skippedDisabled: true,
         loadFailed: false,
@@ -557,6 +585,8 @@ async function loadFromDir(dirPath, disabledList = []) {
         homepage: norm.homepage,
         api: norm.api,
         module: norm.module,
+        capsuleId: norm.capsuleId,
+        capsuleLabel: norm.capsuleLabel,
         tags: norm.tags,
         capabilities: norm.capabilities,
         source: 'local',
@@ -569,7 +599,13 @@ async function loadFromDir(dirPath, disabledList = []) {
         hooks: Object.keys(norm.hooks),
         settings: norm.settings,
         defaultConfig: norm.defaultConfig,
-        actions: Object.values(norm.actions).map((a) => ({ id: a.id, label: a.label, description: a.description })),
+        actions: Object.values(norm.actions).map((a) => ({
+          id: a.id,
+          label: a.label,
+          description: a.description,
+          ...(a.timeoutMs ? { timeoutMs: a.timeoutMs } : {}),
+        })),
+        hasSetupGuide: typeof norm.setupGuide === 'function',
         hasOnConfigChange: typeof norm.onConfigChange === 'function',
         skippedDisabled: false,
         loadFailed: false,
@@ -588,6 +624,8 @@ async function loadFromDir(dirPath, disabledList = []) {
         homepage: '',
         api: 1,
         module: '',
+        capsuleId: '',
+        capsuleLabel: '',
         tags: [],
         capabilities: [],
         source: 'local',
@@ -601,6 +639,7 @@ async function loadFromDir(dirPath, disabledList = []) {
         settings: [],
         defaultConfig: {},
         actions: [],
+        hasSetupGuide: false,
         hasOnConfigChange: false,
         skippedDisabled: false,
         loadFailed: true,
@@ -665,6 +704,7 @@ rl.on('line', async (line) => {
                 argsList: argsText ? argsText.split(/\\s+/) : [],
                 config: cfg,
                 getConfig: () => ({ ...cfg }),
+                extensionDir: item.meta.dirPath || '',
                 log: sandboxLog,
               });
               hits.push(pid);
@@ -721,6 +761,7 @@ rl.on('line', async (line) => {
           argsList: argsText ? argsText.split(/\\s+/) : [],
           config: cfg,
           getConfig: () => ({ ...cfg }),
+          extensionDir: item.meta.dirPath || '',
           log: sandboxLog,
         });
         const isStr = typeof res === 'string';
@@ -766,12 +807,36 @@ rl.on('line', async (line) => {
       const cfg = params?.config && typeof params.config === 'object' ? params.config : {};
       const payload = isPlainObject(params?.payload) ? params.payload : {};
       try {
-        const out = await action.run({ config: cfg, payload, log: sandboxLog });
+        const out = await action.run({ config: cfg, payload, extensionDir: item.meta.dirPath || '', log: sandboxLog });
         reply({ ok: true, result: { ok: true, id: pid, action: actKey, result: out === undefined ? null : out } });
       } catch (err) {
         reply({
           ok: true,
           result: { ok: false, status: 500, id: pid, action: actKey, error: String(err?.message || err).slice(0, 200) },
+        });
+      }
+      return;
+    }
+    if (method === 'getSetupGuide') {
+      const pid = String(params?.id || '').trim();
+      const item = plugins.get(pid);
+      if (!item) {
+        reply({ ok: true, result: { ok: false, status: 404, error: '扩展不存在或未加载' } });
+        return;
+      }
+      const guideFn = item.norm.setupGuide;
+      if (typeof guideFn !== 'function') {
+        reply({ ok: true, result: { ok: true, id: pid, hasSetupGuide: false, guide: null } });
+        return;
+      }
+      const cfg = params?.config && typeof params.config === 'object' ? params.config : {};
+      try {
+        const out = await guideFn({ config: cfg, extensionDir: item.meta.dirPath || '', log: sandboxLog });
+        reply({ ok: true, result: { ok: true, id: pid, hasSetupGuide: true, guide: out === undefined ? null : out } });
+      } catch (err) {
+        reply({
+          ok: true,
+          result: { ok: false, status: 500, id: pid, error: String(err?.message || err).slice(0, 200) },
         });
       }
       return;
@@ -785,7 +850,7 @@ rl.on('line', async (line) => {
       }
       const cfg = params?.config && typeof params.config === 'object' ? params.config : {};
       try {
-        await item.norm.onConfigChange({ config: { ...cfg }, log: sandboxLog });
+        await item.norm.onConfigChange({ config: { ...cfg }, extensionDir: item.meta.dirPath || '', log: sandboxLog });
         reply({ ok: true, result: { ok: true } });
       } catch (err) {
         reply({ ok: true, result: { ok: false, error: String(err?.message || err).slice(0, 200) } });
@@ -991,6 +1056,8 @@ export function createSandboxedPluginHost({
             homepage: String(manifest?.homepage || '').trim(),
             api: Number(manifest?.api ?? 1) || 1,
             module: String(manifest?.module || '').trim(),
+            capsuleId: String(manifest?.capsuleId || '').trim().slice(0, 64),
+            capsuleLabel: String(manifest?.capsuleLabel || '').trim().slice(0, 40),
             tags: Array.isArray(manifest?.tags) ? manifest.tags : [],
             capabilities: Array.isArray(manifest?.capabilities) ? manifest.capabilities : [],
             source: marketSource ? 'market' : 'local',
@@ -1005,6 +1072,7 @@ export function createSandboxedPluginHost({
             settings: [],
             defaultConfig: {},
             actions: [],
+            hasSetupGuide: false,
             hasOnConfigChange: false,
             skippedDisabled: true,
             loadFailed: false,
@@ -1021,6 +1089,8 @@ export function createSandboxedPluginHost({
           homepage: '',
           api: 1,
           module: '',
+          capsuleId: '',
+          capsuleLabel: '',
           tags: [],
           capabilities: [],
           source: 'local',
@@ -1034,6 +1104,7 @@ export function createSandboxedPluginHost({
           settings: [],
           defaultConfig: {},
           actions: [],
+          hasSetupGuide: false,
           hasOnConfigChange: false,
           skippedDisabled: true,
           loadFailed: false,
@@ -1096,6 +1167,8 @@ export function createSandboxedPluginHost({
       callRpc('testCommand', { id, text, ctx, config }, timeoutMs),
     runAction: (id, actionId, { config = {}, payload = {}, timeoutMs = 10_000 } = {}) =>
       callRpc('runAction', { id, actionId, config, payload }, timeoutMs),
+    getSetupGuide: (id, { config = {}, timeoutMs = callTimeoutMs } = {}) =>
+      callRpc('getSetupGuide', { id, config }, timeoutMs),
     runConfigChange: (id, { config = {}, timeoutMs = callTimeoutMs } = {}) =>
       callRpc('runConfigChange', { id, config }, timeoutMs),
     runHook: (hookName, { ctx = {}, configs = {}, disabledIds = [], timeoutMs = callTimeoutMs } = {}) =>

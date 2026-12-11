@@ -162,6 +162,61 @@
   }
 
   /**
+   * Partition installed extensions into per-module visible capsules and a separate hidden/disabled list.
+   * Unknown module IDs default to 'ops' (管理与运维).
+   */
+  function partitionPluginCapsules(plugins, hiddenIds) {
+    var visibleByModule = { daily: [], behavior: [], channels: [], ops: [] };
+    var hiddenList = [];
+    var list = Array.isArray(plugins) ? plugins : [];
+    var hiddenSet = hiddenIds instanceof Set
+      ? hiddenIds
+      : new Set(Array.isArray(hiddenIds) ? hiddenIds.map(function (x) { return String(x || '').trim(); }).filter(Boolean) : []);
+
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i];
+      if (!p || typeof p !== 'object') continue;
+      var pid = String(p.id || '').trim();
+      if (!pid) continue;
+      var rawMod = String(p.module || 'ops').trim().toLowerCase();
+      var modId = (rawMod === 'daily' || rawMod === 'behavior' || rawMod === 'channels' || rawMod === 'ops')
+        ? rawMod
+        : 'ops';
+      var isHidden = p.enabled === false || p.loadFailed === true || hiddenSet.has(pid);
+      var normalized = Object.assign({}, p, {
+        id: pid,
+        module: modId,
+        capsuleViewId: 'ext:' + pid,
+        hiddenReason: p.loadFailed === true ? 'failed' : (p.enabled === false ? 'disabled' : (hiddenSet.has(pid) ? 'hidden' : '')),
+      });
+      if (isHidden) {
+        hiddenList.push(normalized);
+      } else {
+        visibleByModule[modId].push(normalized);
+      }
+    }
+    return { visibleByModule: visibleByModule, hiddenList: hiddenList };
+  }
+
+  /**
+   * Compute visibility and fold state for the "已隐藏插件" section.
+   * When hiddenCount <= 0, the section itself is not shown.
+   */
+  function computeHiddenSectionState(hiddenCount, collapsed, hasActiveHidden) {
+    var count = Number.isFinite(Number(hiddenCount)) && Number(hiddenCount) > 0
+      ? Math.trunc(Number(hiddenCount))
+      : 0;
+    if (count === 0) {
+      return { showSection: false, isCollapsed: true, count: 0 };
+    }
+    return {
+      showSection: true,
+      isCollapsed: hasActiveHidden ? false : Boolean(collapsed),
+      count: count,
+    };
+  }
+
+  /**
    * Integrate a 1D damped harmonic spring toward target using semi-implicit Euler
    * with sub-stepping so animation remains smooth and unconditionally stable.
    */
@@ -211,6 +266,8 @@
     reorderItemInList: reorderItemInList,
     computeModuleVisibility: computeModuleVisibility,
     resolveDrawerModuleForView: resolveDrawerModuleForView,
+    partitionPluginCapsules: partitionPluginCapsules,
+    computeHiddenSectionState: computeHiddenSectionState,
     stepSpring1D: stepSpring1D,
     computeRubberBandOffset: computeRubberBandOffset,
     computeDragTiltDeg: computeDragTiltDeg,

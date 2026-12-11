@@ -5127,5 +5127,86 @@
       padding: 6px 10px;
       white-space: nowrap;
     }
+    .sidebar .nav-hidden-plugins {
+      flex-direction: row;
+      align-items: center;
+      margin: 0 4px;
+      padding: 0 4px;
+      border-top: 0;
+    }
+    .sidebar .nav-hidden-items {
+      flex-direction: row;
+      align-items: center;
+      gap: 6px;
+    }
+  }
+
+  /* ── 已隐藏插件折叠栏（有隐藏/停用插件时才显示）── */
+  .sidebar .nav-hidden-plugins {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px dashed rgba(127, 138, 160, 0.28);
+  }
+  .sidebar .nav-hidden-plugins[hidden],
+  .sidebar .nav-hidden-items[hidden] {
+    display: none !important;
+  }
+  .sidebar .nav-hidden-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 5px 10px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: none;
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.03em;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+  .sidebar .nav-hidden-toggle:hover {
+    background: rgba(127, 138, 160, 0.12);
+    color: var(--text-strong);
+  }
+  .sidebar .nav-hidden-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .sidebar .nav-hidden-chevron {
+    transition: transform 0.2s ease;
+  }
+  .sidebar .nav-hidden-toggle.is-expanded .nav-hidden-chevron {
+    transform: rotate(180deg);
+  }
+  .sidebar .nav-hidden-items {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .sidebar .nav-hidden-items .nav-item {
+    opacity: 0.84;
+  }
+  .sidebar .nav-hidden-items .nav-item:hover,
+  .sidebar .nav-hidden-items .nav-item.active {
+    opacity: 1;
+  }
+  .sidebar .nav-plugin-label {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
   }
 

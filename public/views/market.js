@@ -138,16 +138,14 @@ function renderMarketCard(item, { showModulePill = true } = {}) {
     actions.push(`<span class="meta err">${esc(item.blocked)}</span>`);
   } else if (!item.installed) {
     actions.push(`<button type="button" class="small primary" data-mkt-install="${id}"${marketBusy ? ' disabled' : ''}>⬇ 安装</button>`);
-    if (capsuleId) {
+    if (item.placeholder && capsuleId) {
       actions.push(`<button type="button" class="small" data-mkt-open-capsule="${esc(capsuleId)}">打开胶囊</button>`);
     }
   } else {
     if (item.update) {
       actions.push(`<button type="button" class="small primary" data-mkt-install="${id}"${marketBusy ? ' disabled' : ''}>⬆ 升级 v${esc(item.version)}</button>`);
     }
-    if (capsuleId) {
-      actions.push(`<button type="button" class="small" data-mkt-open-capsule="${esc(capsuleId)}">打开胶囊</button>`);
-    }
+    actions.push(`<button type="button" class="small" data-mkt-open-capsule="ext:${id}">打开胶囊</button>`);
     actions.push(`<button type="button" class="small" data-mkt-cfg="${id}">⚙️ 配置</button>`);
     actions.push(`<button type="button" class="small" data-mkt-toggle="${id}" data-next="${item.installedEnabled ? '0' : '1'}"${marketBusy ? ' disabled' : ''}>${item.installedEnabled ? '停用' : '启用'}</button>`);
     actions.push(`<button type="button" class="small danger" data-mkt-remove="${id}"${marketBusy ? ' disabled' : ''}>卸载</button>`);
@@ -562,6 +560,9 @@ async function refreshExtensionMarket({ force = false } = {}) {
     const r = await api(url);
     if (r?.ok) {
       marketState = r;
+      if (Array.isArray(r.extensions) && typeof window.syncInstalledExtensionsData === 'function') {
+        window.syncInstalledExtensionsData(r);
+      }
       updateTopbarMarketBadge();
       if (marketDrawerOpen) renderMarketBody();
     } else if (marketDrawerOpen) {
